@@ -18,6 +18,9 @@ Examiner = Callable[[str, str, str, float, float, int], dict[str, Any]]
 Contexter = Callable[[str, float, float], dict[str, Any]]
 #: (servicio, momento del deploy o None para el último, minutos por ventana) -> antes y después.
 Impacter = Callable[[str, float | None, int], dict[str, Any]]
+#: (cluster, horas) -> servicios que acumulan memoria o CPU.
+Accumulator = Callable[[str, int], dict[str, Any]]
+CLUSTER = r"^[\w-]{1,100}$"
 
 
 def create_app(
@@ -26,6 +29,7 @@ def create_app(
     examiner: Examiner | None = None,
     contexter: Contexter | None = None,
     impacter: Impacter | None = None,
+    accumulator: Accumulator | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -86,6 +90,19 @@ def create_app(
             return impacter(service, at, minutes)
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(502, f"Prometheus no respondió: {type(exc).__name__}") from exc
+
+    @app.get("/accumulation")
+    def accumulation(
+        cluster: Annotated[str, Query(pattern=CLUSTER)],
+        hours: Annotated[int, Query(ge=6, le=7 * 24)] = 24,
+    ) -> dict[str, Any]:
+        """Servicios del cluster cuyo piso de memoria o CPU sube y no baja hasta que la tarea se reinicia."""
+        if accumulator is None:
+            raise HTTPException(503, "Prometheus no está configurado")
+        try:
+            return accumulator(cluster, hours)
         except OSError as exc:
             raise HTTPException(502, f"Prometheus no respondió: {type(exc).__name__}") from exc
 
