@@ -13,27 +13,51 @@ NOW = 1_800_000_000
 
 
 def test_floor_that_keeps_rising_accumulates():
-    floors = [200 + 6 * h for h in range(12)]  # +6 MiB/h, sin bajar nunca
+    floors = [200 + 6 * h for h in range(30)]  # +6 MiB/h, sin bajar nunca
     t = floor_trend(floors, min_slope=1.0, min_growth=20, min_growth_ratio=0.15)
     assert t["verdict"] == "acumula"
     assert 5.5 <= t["slope_last"] <= 6.5
-    assert t["growth"] == 66
+    assert t["growth"] == 174
+
+
+def test_noisy_leak_still_accumulates():
+    floors = [200 + 3 * h + (2 if h % 3 == 0 else 0) for h in range(30)]  # sube con ruido
+    t = floor_trend(floors, min_slope=1.0, min_growth=20, min_growth_ratio=0.15)
+    assert t["verdict"] == "acumula"
+
+
+def test_step_at_the_end_is_not_accumulation():
+    floors = [61.0] * 26 + [82.0, 82.0]  # parejo y un escalón en la última hora (front-tenant-config)
+    t = floor_trend(floors, min_slope=1.0, min_growth=20, min_growth_ratio=0.15)
+    assert t["verdict"] != "acumula"
+
+
+def test_plateau_with_one_jump_in_the_tail_is_not_accumulation():
+    floors = [232, 236, 250, 251, 253] + [253] * 20 + [255, 259, 256, 253, 261, 307, 313]
+    t = floor_trend(floors, min_slope=1.0, min_growth=20, min_growth_ratio=0.15)
+    assert t["verdict"] != "acumula"
+
+
+def test_less_than_a_day_is_few_data():
+    floors = [200 + 6 * h for h in range(20)]
+    t = floor_trend(floors, min_slope=1.0, min_growth=20, min_growth_ratio=0.15)
+    assert t["verdict"] == "pocos_datos"
 
 
 def test_warm_up_that_flattens_is_not_a_leak():
-    floors = [120, 160, 190, 205, 210, 211, 211, 212, 211, 212, 212, 212]
+    floors = [120, 160, 190, 205, 210] + [211, 212] * 12
     t = floor_trend(floors, min_slope=1.0, min_growth=20, min_growth_ratio=0.15)
     assert t["verdict"] == "se_estabiliza"
 
 
 def test_memory_that_follows_traffic_and_goes_back_down_is_stable():
-    day = [150, 160, 180, 210, 240, 250, 240, 210, 180, 160, 150, 150]
+    day = [150, 160, 180, 210, 240, 250, 240, 210, 180, 160, 150, 150] * 2
     t = floor_trend(day, min_slope=1.0, min_growth=20, min_growth_ratio=0.15)
     assert t["verdict"] == "estable"
 
 
 def test_rising_with_a_big_drop_in_between_is_not_accumulation():
-    floors = [200, 210, 220, 230, 240, 150, 160, 170, 180, 190, 200, 210]
+    floors = [200 + 5 * h for h in range(12)] + [150 + 5 * h for h in range(14)]
     t = floor_trend(floors, min_slope=1.0, min_growth=20, min_growth_ratio=0.15)
     assert t["verdict"] != "acumula"
 
@@ -44,7 +68,7 @@ def test_too_few_hours_is_few_data():
 
 
 def test_small_absolute_growth_does_not_count():
-    floors = [10 + 0.5 * h for h in range(12)]  # sube parejo pero son 5 MiB en total
+    floors = [10 + 0.2 * h for h in range(30)]  # sube parejo pero son 6 MiB en total
     t = floor_trend(floors, min_slope=0.1, min_growth=20, min_growth_ratio=0.15)
     assert t["verdict"] == "estable"
 
@@ -52,7 +76,7 @@ def test_small_absolute_growth_does_not_count():
 # --- cluster_accumulation: Prometheus hace los pisos horarios, acá se juzga cada tarea ----------------
 
 
-def series(family, task, values, container="app", start=NOW - 12 * H):
+def series(family, task, values, container="app", start=NOW - 30 * H):
     return {
         "metric": {"ecs_task_family": family, "ecs_container_name": container, "ecs_task_arn": task},
         "values": [[start + i * H, str(v)] for i, v in enumerate(values)],
@@ -82,10 +106,10 @@ class FakeProm:
 
 
 def leaky_prom():
-    leak = [(200 + 8 * h) * MIB for h in range(13)]  # 8 MiB/h
-    flat = [(150 + (h % 2)) * MIB for h in range(13)]
-    cpu_flat = [0.010 + 0.001 * (h % 2) for h in range(13)]  # 10 millicores
-    cpu_rising = [0.010 + 0.004 * h for h in range(13)]  # +4 millicores/h
+    leak = [(200 + 8 * h) * MIB for h in range(31)]  # 8 MiB/h
+    flat = [(150 + (h % 2)) * MIB for h in range(31)]
+    cpu_flat = [0.010 + 0.001 * (h % 2) for h in range(31)]  # 10 millicores
+    cpu_rising = [0.010 + 0.004 * h for h in range(31)]  # +4 millicores/h
     return FakeProm(
         ranges={
             "container_memory_usage_total_bytes": [
@@ -118,7 +142,7 @@ def leaky_prom():
 
 def test_cluster_ranks_the_leaky_service_first_with_time_to_limit():
     prom = leaky_prom()
-    out = cluster_accumulation(prom, "prod-cluster", hours=24, now=NOW)
+    out = cluster_accumulation(prom, "prod-cluster", hours=48, now=NOW)
     assert out["cluster"] == "prod-cluster"
     first = out["services"][0]
     assert first["service"] == "fepp-prod-ms-leaky"
@@ -132,7 +156,7 @@ def test_cluster_ranks_the_leaky_service_first_with_time_to_limit():
 
 
 def test_cpu_floor_that_keeps_rising_is_flagged():
-    out = cluster_accumulation(leaky_prom(), "prod-cluster", hours=24, now=NOW)
+    out = cluster_accumulation(leaky_prom(), "prod-cluster", hours=48, now=NOW)
     ok = next(s for s in out["services"] if s["service"] == "fepp-prod-ms-ok")
     assert ok["memory"]["verdict"] == "estable"
     assert ok["cpu"]["verdict"] == "acumula"
@@ -140,7 +164,7 @@ def test_cpu_floor_that_keeps_rising_is_flagged():
 
 
 def test_short_lived_tasks_say_few_data_and_summary_counts():
-    out = cluster_accumulation(leaky_prom(), "prod-cluster", hours=24, now=NOW)
+    out = cluster_accumulation(leaky_prom(), "prod-cluster", hours=48, now=NOW)
     new = next(s for s in out["services"] if s["service"] == "fepp-prod-ms-new")
     assert new["memory"]["verdict"] == "pocos_datos"
     assert out["summary"] == {"acumula": 2, "pocos_datos": 1, "services": 3}
@@ -160,7 +184,9 @@ def test_api_validates_cluster_and_hours():
     assert client.get("/accumulation", params={"cluster": "prod-cluster", "hours": 48}).status_code == 200
     assert seen == [("prod-cluster", 48)]
     assert client.get("/accumulation", params={"cluster": 'a"}'}).status_code == 422
-    assert client.get("/accumulation", params={"cluster": "prod-cluster", "hours": 2}).status_code == 422
+    assert client.get("/accumulation", params={"cluster": "prod-cluster", "hours": 12}).status_code == 422
+    client.get("/accumulation", params={"cluster": "prod-cluster"})
+    assert seen[-1] == ("prod-cluster", 48)
 
 
 def test_api_without_prometheus_is_503():

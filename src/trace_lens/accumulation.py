@@ -4,10 +4,12 @@ Los datos son las métricas por contenedor del collector de OTel (receiver docke
 Prometheus calcula el piso de cada hora de cada tarea (``min_over_time``): lo que queda después de que el GC
 libera, o la CPU de base sin picos. Acá se juzga la forma de ese piso:
 
-- **acumula**: creció bastante, el último tercio sigue subiendo y casi nunca bajó (una fuga no baja);
+- **acumula**: creció bastante, el último tercio sigue subiendo de forma pareja (la mayoría de las horas sube y
+  ningún salto solo explica la subida) y casi nunca bajó (una fuga no baja);
 - **se_estabiliza**: creció y se aplanó (arranque, cachés que llegan a su tope);
 - **estable**: no creció, o sube y baja con el tráfico;
-- **pocos_datos**: la tarea vive hace menos de ``MIN_HOURS`` en la ventana.
+- **pocos_datos**: la tarea vive hace menos de ``MIN_HOURS`` en la ventana (con menos de un día, la subida del
+  pico diario o un escalón se confunden con una fuga).
 
 Cada tarea (task ARN) es una vida: al reiniciar, ECS crea otra tarea, así que no hace falta cortar la serie.
 Un servicio acumula si acumula al menos la mitad de sus tareas con datos.
@@ -21,9 +23,12 @@ from typing import Any, Protocol
 
 HOUR = 3600
 MIB = 2**20
-MIN_HOURS = 6
+MIN_HOURS = 24
 #: Cuánto puede bajar el piso (sobre su rango) para seguir contando como "no baja".
 MAX_DRAWDOWN = 0.25
+#: Subida pareja del último tercio: horas que suben y cuánto de la subida puede venir de un solo salto.
+MIN_UP_SHARE = 0.6
+MAX_JUMP_SHARE = 0.5
 
 #: Memoria en MiB: crecimiento mínimo y pendiente mínima del último tercio.
 MEM_MIN_GROWTH = 20.0
@@ -67,6 +72,16 @@ def _drawdown(values: list[float]) -> float:
     return worst
 
 
+def _steady_rise(values: list[float]) -> bool:
+    """Sube parejo: la mayoría de los pasos suben y ningún salto solo hace la subida (un escalón no es fuga)."""
+    steps = [b - a for a, b in zip(values, values[1:], strict=False)]
+    rise = sum(d for d in steps if d > 0)
+    if not steps or rise <= 0:
+        return False
+    ups = sum(d > 0 for d in steps) / len(steps)
+    return ups >= MIN_UP_SHARE and max(steps) <= MAX_JUMP_SHARE * rise
+
+
 def floor_trend(
     floors: list[float], min_slope: float, min_growth: float, min_growth_ratio: float
 ) -> dict[str, Any]:
@@ -80,7 +95,7 @@ def floor_trend(
     span = max(floors) - min(floors)
     keeps_up = span == 0 or _drawdown(floors) <= MAX_DRAWDOWN * span
     grew = growth >= min_growth and growth >= min_growth_ratio * max(first, 0.0)
-    if grew and keeps_up and slope_last >= min_slope:
+    if grew and keeps_up and slope_last >= min_slope and _steady_rise(tail):
         verdict = "acumula"
     elif grew and keeps_up:
         verdict = "se_estabiliza"
@@ -228,7 +243,8 @@ def cluster_accumulation(prom: Prom, cluster: str, hours: int, now: float) -> di
         "rules": {
             "piso": "mínimo de cada hora de cada tarea (lo que queda después del GC); se descarta la primera hora",
             "acumula": f"memoria: creció ≥ {MEM_MIN_GROWTH:g} MiB y ≥ {MEM_MIN_RATIO:.0%}, el último tercio "
-            f"sube ≥ {MEM_MIN_SLOPE:g} MiB/h y el piso no bajó más de {MAX_DRAWDOWN:.0%} de su rango; "
+            f"sube ≥ {MEM_MIN_SLOPE:g} MiB/h de forma pareja (≥ {MIN_UP_SHARE:.0%} de las horas sube y ningún salto "
+            f"pasa del {MAX_JUMP_SHARE:.0%} de la subida) y el piso no bajó más de {MAX_DRAWDOWN:.0%} de su rango; "
             f"CPU: igual con ≥ {CPU_MIN_GROWTH:g} milicores, ≥ {CPU_MIN_RATIO:.0%} y ≥ {CPU_MIN_SLOPE:g} milicores/h",
             "servicio": "acumula si acumula al menos la mitad de sus tareas con datos",
             "min_horas": MIN_HOURS,

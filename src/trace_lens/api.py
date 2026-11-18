@@ -96,7 +96,7 @@ def create_app(
     @app.get("/accumulation")
     def accumulation(
         cluster: Annotated[str, Query(pattern=CLUSTER)],
-        hours: Annotated[int, Query(ge=6, le=7 * 24)] = 24,
+        hours: Annotated[int, Query(ge=25, le=7 * 24)] = 48,
     ) -> dict[str, Any]:
         """Servicios del cluster cuyo piso de memoria o CPU sube y no baja hasta que la tarea se reinicia."""
         if accumulator is None:
