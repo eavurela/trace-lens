@@ -7,7 +7,7 @@
 set -euo pipefail
 
 PROMETHEUS_URL="${PROMETHEUS_URL:-http://10.0.12.207:9090}"
-TEMPO_URL="${TEMPO_URL:-http://ms-tempo.prod.internal-utn.org}"
+TEMPO_URL="${TEMPO_URL:-http://tempo.internal-utn.org}"
 SECRETS="${SECRETS:-$HOME/monitoring_agent/poc/trace-lens.env}"
 
 # Prometheus y Tempo se alcanzan por la VPN (tun0, MTU 1300): red vpn-mtu como salida por defecto
