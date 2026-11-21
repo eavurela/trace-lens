@@ -12,6 +12,7 @@ import uvicorn
 
 from trace_lens.accumulation import cluster_accumulation
 from trace_lens.api import create_app
+from trace_lens.callers import find_callers
 from trace_lens.clients import Deploys, PromClient, TempoClient
 from trace_lens.config import Settings, settings_from_env
 from trace_lens.context import service_context
@@ -96,6 +97,7 @@ def main() -> None:
             lambda svc, start, end: service_context(runner.deploys, settings.stack_lens_url, svc, start, end),
             runner.impact,
             lambda cluster, hours: cluster_accumulation(runner.prom, cluster, hours, time.time()),
+            lambda address, start, end, limit: find_callers(runner.tempo, address, start, end, limit),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),

@@ -21,6 +21,9 @@ Impacter = Callable[[str, float | None, int], dict[str, Any]]
 #: (cluster, horas) -> servicios que acumulan memoria o CPU.
 Accumulator = Callable[[str, int], dict[str, Any]]
 CLUSTER = r"^[\w-]{1,100}$"
+#: (dirección, desde, hasta, trazas de muestra) -> servicios que llaman a esa dirección.
+Caller = Callable[[str, float, float, int], dict[str, Any]]
+ADDRESS = r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$"
 
 
 def create_app(
@@ -30,6 +33,7 @@ def create_app(
     contexter: Contexter | None = None,
     impacter: Impacter | None = None,
     accumulator: Accumulator | None = None,
+    caller: Caller | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -105,5 +109,23 @@ def create_app(
             return accumulator(cluster, hours)
         except OSError as exc:
             raise HTTPException(502, f"Prometheus no respondió: {type(exc).__name__}") from exc
+
+    @app.get("/callers")
+    def callers(
+        address: Annotated[str, Query(pattern=ADDRESS)],
+        minutes: Annotated[int, Query(ge=5, le=24 * 60)] = 60,
+        limit: Annotated[int, Query(ge=10, le=500)] = 200,
+    ) -> dict[str, Any]:
+        """Servicios con spans de cliente hacia ``address`` (IP o host): quién lo usa de verdad,
+        aunque el destino no esté en su configuración."""
+        if caller is None:
+            raise HTTPException(503, "Tempo no está configurado")
+        end = time.time()
+        try:
+            return caller(address, end - minutes * 60, end, limit)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(502, f"Tempo no respondió: {type(exc).__name__}") from exc
 
     return app

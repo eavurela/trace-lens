@@ -59,3 +59,19 @@ def test_examine_validates_and_passes_the_window_to_the_examiner():
 def test_examine_without_tempo_says_so():
     client = TestClient(create_app(Store(":memory:")))
     assert client.get("/examine", params={"service": "s", "endpoint": "e"}).status_code == 503
+
+
+def test_callers_responde_y_valida_la_direccion():
+    calls = []
+
+    def caller(address, start, end, limit):
+        calls.append((address, round(end - start), limit))
+        return {"address": address, "callers": [{"service": "back-nodeapi", "traces": 3, "calls": 9}]}
+
+    client = TestClient(create_app(Store(":memory:"), caller=caller))
+    ok = client.get("/callers", params={"address": "10.0.58.19", "minutes": 30})
+    assert ok.status_code == 200
+    assert ok.json()["callers"][0]["service"] == "back-nodeapi"
+    assert calls == [("10.0.58.19", 1800, 200)]
+    assert client.get("/callers", params={"address": '10.0.0.1" || true'}).status_code == 422
+    assert TestClient(create_app(Store(":memory:"))).get("/callers", params={"address": "x"}).status_code == 503
