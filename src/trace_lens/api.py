@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
@@ -24,6 +25,8 @@ CLUSTER = r"^[\w-]{1,100}$"
 #: (dirección, desde, hasta, trazas de muestra) -> servicios que llaman a esa dirección.
 Caller = Callable[[str, float, float, int], dict[str, Any]]
 ADDRESS = r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$"
+#: (direcciones de un cluster, desde, hasta, trazas de muestra) -> llamadas por endpoint raíz.
+Fanner = Callable[[list[str], float, float, int], dict[str, Any]]
 
 
 def create_app(
@@ -34,6 +37,7 @@ def create_app(
     impacter: Impacter | None = None,
     accumulator: Accumulator | None = None,
     caller: Caller | None = None,
+    fanner: Fanner | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -123,6 +127,26 @@ def create_app(
         end = time.time()
         try:
             return caller(address, end - minutes * 60, end, limit)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(502, f"Tempo no respondió: {type(exc).__name__}") from exc
+
+    @app.get("/fanout")
+    def fanout(
+        address: Annotated[list[str], Query(min_length=1, max_length=10)],
+        minutes: Annotated[int, Query(ge=5, le=24 * 60)] = 60,
+        limit: Annotated[int, Query(ge=10, le=500)] = 300,
+    ) -> dict[str, Any]:
+        """Por endpoint raíz, cuántas llamadas le hace cada pedido a ``address`` (IP o hosts de un
+        mismo cluster, repetido), con qué per_page y qué parte del tiempo del pedido se lleva."""
+        if any(not re.fullmatch(ADDRESS, a) for a in address):
+            raise HTTPException(422, "dirección inválida: solo IP o nombre de host")
+        if fanner is None:
+            raise HTTPException(503, "Tempo no está configurado")
+        end = time.time()
+        try:
+            return fanner(address, end - minutes * 60, end, limit)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except OSError as exc:

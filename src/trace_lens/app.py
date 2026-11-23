@@ -17,6 +17,7 @@ from trace_lens.clients import Deploys, PromClient, TempoClient
 from trace_lens.config import Settings, settings_from_env
 from trace_lens.context import service_context
 from trace_lens.engine import Engine, run_examine
+from trace_lens.fanout import find_fanout
 from trace_lens.impact import deploy_impact
 from trace_lens.store import Store
 
@@ -98,6 +99,7 @@ def main() -> None:
             runner.impact,
             lambda cluster, hours: cluster_accumulation(runner.prom, cluster, hours, time.time()),
             lambda address, start, end, limit: find_callers(runner.tempo, address, start, end, limit),
+            lambda addresses, start, end, limit: find_fanout(runner.tempo, addresses, start, end, limit),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),

@@ -75,3 +75,18 @@ def test_callers_responde_y_valida_la_direccion():
     assert calls == [("10.0.58.19", 1800, 200)]
     assert client.get("/callers", params={"address": '10.0.0.1" || true'}).status_code == 422
     assert TestClient(create_app(Store(":memory:"))).get("/callers", params={"address": "x"}).status_code == 503
+
+
+def test_fanout_recibe_varias_direcciones_y_las_valida():
+    calls = []
+
+    def fanner(addresses, start, end, limit):
+        calls.append((addresses, round(end - start), limit))
+        return {"addresses": addresses, "by_root": []}
+
+    client = TestClient(create_app(Store(":memory:"), fanner=fanner))
+    ok = client.get("/fanout", params=[("address", "10.0.58.19"), ("address", "10.0.54.20")])
+    assert ok.status_code == 200
+    assert calls == [(["10.0.58.19", "10.0.54.20"], 3600, 300)]
+    assert client.get("/fanout", params={"address": '10.0.0.1" || true'}).status_code == 422
+    assert client.get("/fanout").status_code == 422
