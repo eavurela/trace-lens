@@ -40,11 +40,13 @@ def _stack(routes):
     return get
 
 
-def _prom(values):
-    """PromQL -> resultado; cada clave es un pedazo que tiene que estar en la consulta."""
+def _prom(values, past=None, at=None):
+    """PromQL -> resultado; cada clave es un pedazo que tiene que estar en la consulta.
+    Con ``past``, las consultas evaluadas en ``at`` devuelven esos valores (lo que pasaba en ese momento)."""
 
-    def query(expr):
-        for needle, result in values.items():
+    def query(expr, time=None):
+        table = {**values, **(past or {})} if time is not None and time == at else values
+        for needle, result in table.items():
             if needle in expr:
                 return [{"metric": m, "value": [0, str(v)]} for m, v in result]
         return []
@@ -133,3 +135,46 @@ def test_el_cache_responde_sin_volver_a_preguntar_hasta_que_vence():
     assert cache.get("a", load) == {"n": 1}
     now[0] = 61
     assert cache.get("a", load) == {"n": 2}
+
+
+def test_el_estado_es_el_del_momento_de_la_traza_y_tambien_dice_el_de_ahora():
+    past = {"node_cpu_seconds_total": [({}, 97.0)]}
+    out = describe_entity(
+        "10.0.41.55", _stack({"/ip/10.0.41.55": PARTICIPATION}), _prom(HEALTHY_MONGO, past, at=1000.0), at=1000.0
+    )
+    assert out["at"] == 1000.0
+    assert out["status"] == "crit"
+    assert any(c["what"] == "cpu" and c["text"] == "CPU 97 %" for c in out["checks"])
+    assert out["now"]["status"] == "ok"
+
+
+def test_sin_momento_es_el_estado_de_ahora_y_no_repite_now():
+    out = describe_entity("10.0.41.55", _stack({"/ip/10.0.41.55": PARTICIPATION}), _prom(HEALTHY_MONGO))
+    assert out["at"] is None
+    assert "now" not in out
+
+
+def test_si_la_ip_cambio_de_duenio_usa_la_instancia_que_la_tenia_en_ese_momento():
+    body = {
+        **PARTICIPATION,
+        "recent_holders": [
+            {
+                "name": "mongo-vieja",
+                "resource_id": "i-old",
+                "attrs": {"instance_type": "t3.large"},
+                "first_seen": "2026-11-01T00:00:00+00:00",
+                "last_seen": "2026-11-10T00:00:00+00:00",
+            },
+            {
+                "name": "mongo-participation",
+                "resource_id": "i-0523",
+                "attrs": {"instance_type": "t3.xlarge"},
+                "first_seen": "2026-11-10T00:00:00+00:00",
+                "last_seen": "2026-11-24T00:00:00+00:00",
+            },
+        ],
+    }
+    at = 1793836800.0  # 2026-11-05
+    found = instances_for("10.0.41.55", _stack({"/ip/10.0.41.55": body}), at=at)
+    assert (found[0]["name"], found[0]["id"], found[0]["type"]) == ("mongo-vieja", "i-old", "t3.large")
+    assert instances_for("10.0.41.55", _stack({"/ip/10.0.41.55": body}))[0]["name"] == "mongo-participation"

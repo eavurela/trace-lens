@@ -1,3 +1,5 @@
+import time
+
 from fastapi.testclient import TestClient
 
 from trace_lens.api import create_app
@@ -78,7 +80,10 @@ def test_callers_responde_y_valida_la_direccion():
 
 
 def test_entities_describe_cada_direccion_y_una_que_falla_no_tumba_a_las_otras():
-    def describer(address):
+    seen = []
+
+    def describer(address, at):
+        seen.append(at)
         if address == "10.0.0.9":
             raise OSError("stack-lens caído")
         return {"address": address, "known": True, "kind": "mongodb", "status": "ok"}
@@ -90,6 +95,10 @@ def test_entities_describe_cada_direccion_y_una_que_falla_no_tumba_a_las_otras()
         ("10.0.0.9", "unknown", "OSError"),
     ]
     assert client.get("/entities", params={"address": "x y"}).status_code == 422
+    when = time.time() - 3600
+    assert client.get("/entities", params={"address": "10.0.41.55", "at": when}).status_code == 200
+    assert seen[-1] == when
+    assert client.get("/entities", params={"address": "10.0.41.55", "at": time.time() - 40 * 86400}).status_code == 422
     assert TestClient(create_app(Store(":memory:"))).get("/entities", params={"address": "x"}).status_code == 503
 
 

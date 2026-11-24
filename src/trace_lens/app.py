@@ -82,7 +82,7 @@ class Runner:
             self._state["last_run"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _describer(settings: Settings) -> Callable[[str], dict[str, Any]] | None:
+def _describer(settings: Settings) -> Callable[[str, float | None], dict[str, Any]] | None:
     """Qué hay detrás de una dirección (stack-lens + exporters), con un minuto de cache por dirección."""
     if not settings.stack_lens_url or not settings.infra_prometheus_url:
         return None
@@ -92,7 +92,12 @@ def _describer(settings: Settings) -> Callable[[str], dict[str, Any]] | None:
     def stack_get(path: str) -> dict[str, Any]:
         return get_json(f"{settings.stack_lens_url}{path}", timeout=30)
 
-    return lambda address: cache.get(address, lambda: describe_entity(address, stack_get, infra.query))
+    def describe(address: str, at: float | None) -> dict[str, Any]:
+        # Mismo minuto, misma respuesta: el mapa pide las direcciones de una traza juntas.
+        key = f"{address}|{round(at / 60) if at is not None else 'now'}"
+        return cache.get(key, lambda: describe_entity(address, stack_get, infra.query, at))
+
+    return describe
 
 
 def main() -> None:

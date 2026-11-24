@@ -28,8 +28,10 @@ Caller = Callable[[str, float, float, int], dict[str, Any]]
 ADDRESS = r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$"
 #: (direcciones de un cluster, desde, hasta, trazas de muestra) -> llamadas por endpoint raíz.
 Fanner = Callable[[list[str], float, float, int], dict[str, Any]]
-#: dirección -> qué instancia es y cómo está (exporters de infraestructura).
-Describer = Callable[[str], dict[str, Any]]
+#: (dirección, momento o None para ahora) -> qué instancia es y cómo estaba (exporters de infraestructura).
+Describer = Callable[[str, float | None], dict[str, Any]]
+#: Hasta cuándo atrás se puede pedir el estado de una dirección (retención del Prometheus de infraestructura).
+ENTITY_MAX_AGE_S = 30 * 24 * 3600
 
 
 def create_app(
@@ -157,17 +159,23 @@ def create_app(
             raise HTTPException(502, f"Tempo no respondió: {type(exc).__name__}") from exc
 
     @app.get("/entities")
-    def entities(address: Annotated[list[str], Query(min_length=1, max_length=10)]) -> dict[str, Any]:
-        """Qué hay detrás de cada dirección que llaman los servicios (instancia, MongoDB) y cómo está.
-        Una que falla no tumba a las otras: vuelve con ``error``."""
+    def entities(
+        address: Annotated[list[str], Query(min_length=1, max_length=10)],
+        at: Annotated[float | None, Query(ge=0)] = None,
+    ) -> dict[str, Any]:
+        """Qué hay detrás de cada dirección que llaman los servicios (instancia, MongoDB) y cómo estaba en
+        ``at`` (epoch del momento de una traza; sin él, ahora), con el estado de ahora en ``now``. Una que
+        falla no tumba a las otras: vuelve con ``error``."""
         if any(not re.fullmatch(ADDRESS, a) for a in address):
             raise HTTPException(422, "dirección inválida: solo IP o nombre de host")
+        if at is not None and not (time.time() - ENTITY_MAX_AGE_S <= at <= time.time() + 60):
+            raise HTTPException(422, "at fuera de rango: hasta 30 días atrás")
         if describer is None:
             raise HTTPException(503, "stack-lens o el Prometheus de infraestructura no están configurados")
 
         def one(a: str) -> dict[str, Any]:
             try:
-                return describer(a)
+                return describer(a, at)
             except (OSError, ValueError) as exc:
                 return {
                     "address": a,

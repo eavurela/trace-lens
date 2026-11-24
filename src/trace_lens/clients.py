@@ -32,8 +32,12 @@ class PromClient:
     def __init__(self, base_url: str) -> None:
         self._base = base_url
 
-    def query(self, query: str) -> list[dict[str, Any]]:
-        body = get_json(f"{self._base}/api/v1/query", {"query": query})
+    def query(self, query: str, time: float | None = None) -> list[dict[str, Any]]:
+        """Consulta instantánea, ahora o evaluada en ``time`` (epoch)."""
+        params: dict[str, Any] = {"query": query}
+        if time is not None:
+            params["time"] = round(time, 3)
+        body = get_json(f"{self._base}/api/v1/query", params)
         return body.get("data", {}).get("result", [])
 
     def query_range(self, query: str, start: float, end: float, step: int) -> list[dict[str, Any]]:

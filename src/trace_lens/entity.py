@@ -3,6 +3,10 @@
 stack-lens dice qué instancia es (por IP, o por el registro de Route53 del nombre) y el Prometheus de
 infraestructura dice cómo está: node_exporter por IP (``<ip>:9100``) y mongodb_exporter por el nombre
 de la instancia (``<nombre>:``). Devuelve un estado corto ya calculado; la pantalla solo lo muestra.
+
+Con ``at`` (el momento de una traza) las consultas se evalúan en ese instante y la IP se atribuye a la
+instancia que la tenía entonces: una traza lenta de hace dos horas se ve con el estado de ese momento,
+y además se informa el de ahora.
 """
 
 from __future__ import annotations
@@ -12,12 +16,14 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from trace_lens.callers import _ADDRESS
 
 StackGet = Callable[[str], dict[str, Any]]
-PromQuery = Callable[[str], list[dict[str, Any]]]
+#: (PromQL, instante de evaluación o None para ahora) -> resultado.
+PromQuery = Callable[[str, float | None], list[dict[str, Any]]]
 
 CPU_WARN, CPU_CRIT = 85.0, 95.0
 MEM_WARN, MEM_CRIT = 90.0, 97.0
@@ -42,10 +48,36 @@ def _is_ip(address: str) -> bool:
     return True
 
 
-def instances_for(address: str, stack_get: StackGet) -> list[dict[str, Any]]:
-    """Instancias EC2 detrás de ``address``: por IP, o por el registro de Route53 del nombre."""
+def _ts(raw: Any) -> float | None:
+    try:
+        return datetime.fromisoformat(str(raw)).timestamp() if raw else None
+    except ValueError:
+        return None
+
+
+def _holder_at(body: dict[str, Any], address: str, at: float) -> dict[str, Any] | None:
+    """La instancia que tenía la IP en ``at`` según el historial de stack-lens, si lo hay."""
+    for h in body.get("recent_holders") or []:
+        first, last = _ts(h.get("first_seen")), _ts(h.get("last_seen"))
+        if first is not None and last is not None and first <= at <= last and h.get("name"):
+            return {
+                "id": h.get("resource_id"),
+                "name": h.get("name"),
+                "ip": address,
+                "type": (h.get("attrs") or {}).get("instance_type"),
+                "state": None,
+            }
+    return None
+
+
+def instances_for(address: str, stack_get: StackGet, at: float | None = None) -> list[dict[str, Any]]:
+    """Instancias EC2 detrás de ``address``: por IP (la que la tenía en ``at``, si se pide un momento),
+    o por el registro de Route53 del nombre."""
     if _is_ip(address):
         body = stack_get(f"/ip/{address}")
+        holder = _holder_at(body, address, at) if at is not None else None
+        if holder is not None:
+            return [holder]
         return [
             {
                 "id": i.get("id"),
@@ -78,49 +110,50 @@ def instances_for(address: str, stack_get: StackGet) -> list[dict[str, Any]]:
     return found
 
 
-def _value(query: PromQuery, expr: str) -> float | None:
-    rows = query(expr)
+def _value(query: PromQuery, expr: str, at: float | None) -> float | None:
+    rows = query(expr, at)
     return round(float(rows[0]["value"][1]), 1) if rows else None
 
 
-def host_status(query: PromQuery, ip: str) -> dict[str, Any] | None:
+def host_status(query: PromQuery, ip: str, at: float | None = None) -> dict[str, Any] | None:
     """CPU, memoria y el disco más lleno de node_exporter; None si la máquina no tiene exporter."""
     inst = f'instance="{ip}:9100"'
-    up = _value(query, f"up{{{inst}}}")
+    up = _value(query, f"up{{{inst}}}", at)
     if up is None:
         return None
     disks = query(
         f'100 * (1 - node_filesystem_avail_bytes{{{inst},fstype!~"{_FS_SKIP}"}}'
-        f' / node_filesystem_size_bytes{{{inst},fstype!~"{_FS_SKIP}"}})'
+        f' / node_filesystem_size_bytes{{{inst},fstype!~"{_FS_SKIP}"}})',
+        at,
     )
     fullest = max(disks, key=lambda r: float(r["value"][1]), default=None)
     return {
         "up": up == 1,
-        "cpu_pct": _value(query, f'100 * (1 - avg(rate(node_cpu_seconds_total{{{inst},mode="idle"}}[5m])))'),
+        "cpu_pct": _value(query, f'100 * (1 - avg(rate(node_cpu_seconds_total{{{inst},mode="idle"}}[5m])))', at),
         "mem_pct": _value(
-            query, f"100 * (1 - node_memory_MemAvailable_bytes{{{inst}}} / node_memory_MemTotal_bytes{{{inst}}})"
+            query, f"100 * (1 - node_memory_MemAvailable_bytes{{{inst}}} / node_memory_MemTotal_bytes{{{inst}}})", at
         ),
         "disk_pct": round(float(fullest["value"][1]), 1) if fullest else None,
         "disk_mount": (fullest or {}).get("metric", {}).get("mountpoint"),
     }
 
 
-def mongo_status(query: PromQuery, name: str) -> dict[str, Any] | None:
+def mongo_status(query: PromQuery, name: str, at: float | None = None) -> dict[str, Any] | None:
     """Conexiones, operaciones, cola y uptime de mongodb_exporter; None si esa instancia no tiene."""
     inst = f'instance="{name}:"'
-    up = _value(query, f"mongodb_up{{{inst}}}")
+    up = _value(query, f"mongodb_up{{{inst}}}", at)
     if up is None:
         return None
-    conns = {r["metric"].get("conn_type"): float(r["value"][1]) for r in query(f"mongodb_ss_connections{{{inst}}}")}
+    conns = {r["metric"].get("conn_type"): float(r["value"][1]) for r in query(f"mongodb_ss_connections{{{inst}}}", at)}
     current, available = conns.get("current"), conns.get("available")
     used = round(100 * current / (current + available), 1) if current is not None and available else None
     return {
         "up": up == 1,
         "connections": int(current) if current is not None else None,
         "connections_used_pct": used,
-        "ops_per_s": _value(query, f"sum(rate(mongodb_ss_opcounters{{{inst}}}[5m]))"),
-        "queue": _value(query, f'sum(mongodb_ss_globalLock_currentQueue{{{inst},count_type="total"}})'),
-        "uptime_s": _value(query, f"mongodb_ss_uptime{{{inst}}}"),
+        "ops_per_s": _value(query, f"sum(rate(mongodb_ss_opcounters{{{inst}}}[5m]))", at),
+        "queue": _value(query, f'sum(mongodb_ss_globalLock_currentQueue{{{inst},count_type="total"}})', at),
+        "uptime_s": _value(query, f"mongodb_ss_uptime{{{inst}}}", at),
     }
 
 
@@ -163,23 +196,36 @@ def checks(host: dict[str, Any] | None, mongo: dict[str, Any] | None) -> list[di
     return out
 
 
-def describe_entity(address: str, stack_get: StackGet, query: PromQuery) -> dict[str, Any]:
-    """Qué es ``address`` (instancia, tipo) y cómo está, según los exporters que tenga."""
+def _worst(found_checks: list[dict[str, str]]) -> str:
+    return max((c["state"] for c in found_checks), key=lambda s: _RANK[s], default="unknown")
+
+
+def _snapshot(query: PromQuery, inst: dict[str, Any], at: float | None) -> dict[str, Any]:
+    mongo = mongo_status(query, inst["name"], at) if inst.get("name") else None
+    host = host_status(query, inst["ip"], at) if inst.get("ip") else None
+    found_checks = checks(host, mongo)
+    return {"host": host, "mongo": mongo, "checks": found_checks, "status": _worst(found_checks)}
+
+
+def describe_entity(address: str, stack_get: StackGet, query: PromQuery, at: float | None = None) -> dict[str, Any]:
+    """Qué es ``address`` (instancia, tipo) y cómo estaba en ``at`` (o ahora), según sus exporters.
+    Con ``at``, ``now`` trae el estado actual para compararlo."""
     if not _ADDRESS.fullmatch(address):
         raise ValueError("dirección inválida: solo IP o nombre de host")
-    found = instances_for(address, stack_get)
+    found = instances_for(address, stack_get, at)
     if not found:
-        return {"address": address, "known": False, "kind": "external", "status": "unknown", "checks": []}
+        return {
+            "address": address,
+            "known": False,
+            "kind": "external",
+            "status": "unknown",
+            "checks": [],
+            "at": at,
+        }
     inst = found[0]
-    mongo = mongo_status(query, inst["name"]) if inst.get("name") else None
-    host = host_status(query, inst["ip"]) if inst.get("ip") else None
-    found_checks = checks(host, mongo)
-    status = (
-        max((c["state"] for c in found_checks), key=lambda s: _RANK[s], default="unknown")
-        if found_checks
-        else "unknown"
-    )
-    return {
+    snap = _snapshot(query, inst, at)
+    host, mongo, found_checks, status = snap["host"], snap["mongo"], snap["checks"], snap["status"]
+    out = {
         "address": address,
         "known": True,
         "kind": "mongodb" if mongo is not None else "host",
@@ -193,7 +239,12 @@ def describe_entity(address: str, stack_get: StackGet, query: PromQuery) -> dict
         "checks": found_checks,
         "host": host,
         "mongo": mongo,
+        "at": at,
     }
+    if at is not None:
+        current = _snapshot(query, inst, None)
+        out["now"] = {"status": current["status"], "checks": current["checks"]}
+    return out
 
 
 class TtlCache:
