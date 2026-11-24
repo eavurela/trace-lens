@@ -1,5 +1,6 @@
 import pytest
 
+from trace_lens.entity import TtlCache
 from trace_lens.mongo_slow import (
     attach_traces,
     compact_event,
@@ -143,12 +144,17 @@ class _FakeTempo:
         return {"traces": [{"traceID": "abc", "rootServiceName": "ms-participation", "spanSet": {"spans": [span]}}]}
 
 
-def test_cada_consulta_lenta_trae_su_traza_si_la_hay_con_una_busqueda_por_coleccion():
+def test_cada_consulta_lenta_trae_su_traza_si_la_hay_y_queda_en_cache():
     first = compact_event(EVENT)
     second = {**first, "timestamp": "2026-11-24T15:00:00+00:00", "durationMs": 900}
     tempo = _FakeTempo(END_MS, 24620)
-    out = attach_traces(tempo, [first, second])
-    assert len(tempo.calls) == 1
+    cache = TtlCache(ttl=600)
+    out = attach_traces(tempo, [first, second], cache)
+    assert len(tempo.calls) == 2
     assert out[0]["trace"]["trace_id"].endswith("abc")
     assert out[0]["trace"]["service"] == "ms-participation"
+    # La que no tiene traza no ofrece ninguna.
     assert out[1]["trace"] is None
+    # La segunda vez sale del cache, sin volver a buscar.
+    attach_traces(tempo, [first, second], cache)
+    assert len(tempo.calls) == 2
