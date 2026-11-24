@@ -9,6 +9,9 @@ set -euo pipefail
 PROMETHEUS_URL="${PROMETHEUS_URL:-http://10.0.12.207:9090}"
 # Prometheus con node_exporter y mongodb_exporter (el de Grafana); sin credenciales.
 INFRA_PROMETHEUS_URL="${INFRA_PROMETHEUS_URL:-http://10.0.47.248:9090}"
+# mongo-analyzer (log lento de Mongo) y las fuentes cuyo host del log no es el nombre de la instancia EC2.
+MONGO_ANALYZER_URL="${MONGO_ANALYZER_URL:-http://mongo-analyzer.internal-utn.org}"
+MONGO_SOURCE_OVERRIDES="${MONGO_SOURCE_OVERRIDES:-ms-payments=payments_db,mongo1-rs-prod=replicaset,mongo2-rs-prod=replicaset}"
 TEMPO_URL="${TEMPO_URL:-http://tempo.internal-utn.org}"
 SECRETS="${SECRETS:-$HOME/monitoring_agent/poc/trace-lens.env}"
 
@@ -31,6 +34,8 @@ docker run -d --name trace-lens \
   -e TEMPO_URL="$TEMPO_URL" \
   -e STACK_LENS_URL=http://stack-lens:7200 \
   -e INFRA_PROMETHEUS_URL="$INFRA_PROMETHEUS_URL" \
+  -e MONGO_ANALYZER_URL="$MONGO_ANALYZER_URL" \
+  -e MONGO_SOURCE_OVERRIDES="$MONGO_SOURCE_OVERRIDES" \
   "${env_file[@]}" \
   monitoring-agent/trace-lens:local
 docker network connect monitoring-agent trace-lens

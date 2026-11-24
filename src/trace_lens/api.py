@@ -8,7 +8,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from trace_lens.store import Store
 
@@ -32,6 +33,23 @@ Fanner = Callable[[list[str], float, float, int], dict[str, Any]]
 Describer = Callable[[str, float | None], dict[str, Any]]
 #: Hasta cuándo atrás se puede pedir el estado de una dirección (retención del Prometheus de infraestructura).
 ENTITY_MAX_AGE_S = 30 * 24 * 3600
+#: base.colección de Mongo.
+NAMESPACE = r"^[\w-]{1,64}\.[\w.-]{1,120}$"
+SOURCE = r"^[\w-]{1,64}$"
+
+
+class MongoSpan(BaseModel):
+    """Un span de Mongo de una traza: a qué servidor y colección fue y cuándo empezó y terminó (ms)."""
+
+    key: str = Field(max_length=64)
+    address: str = Field(pattern=ADDRESS)
+    ns: str = Field(pattern=NAMESPACE)
+    start_ms: float = Field(ge=0)
+    end_ms: float = Field(ge=0)
+
+
+class MongoSpans(BaseModel):
+    spans: list[MongoSpan] = Field(min_length=1, max_length=30)
 
 
 def create_app(
@@ -44,6 +62,7 @@ def create_app(
     caller: Caller | None = None,
     fanner: Fanner | None = None,
     describer: Describer | None = None,
+    mongo: Any | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -187,5 +206,52 @@ def create_app(
 
         with ThreadPoolExecutor(max_workers=5) as pool:
             return {"entities": list(pool.map(one, dict.fromkeys(address)))}
+
+    def _mongo() -> Any:
+        if mongo is None:
+            raise HTTPException(503, "mongo-analyzer no está configurado")
+        return mongo
+
+    def _analyzer_call(fn: Callable[[], Any]) -> Any:
+        try:
+            return fn()
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(502, f"mongo-analyzer o Tempo no respondió: {type(exc).__name__}") from exc
+
+    @app.get("/mongo/sources")
+    def mongo_sources() -> dict[str, Any]:
+        """Las bases que lee mongo-analyzer."""
+        svc = _mongo()
+        return {"sources": [{"id": s["id"], "name": s["name"]} for s in _analyzer_call(svc.sources)]}
+
+    @app.get("/mongo/slow")
+    def mongo_slow(
+        source: Annotated[str, Query(pattern=SOURCE)],
+        minutes: Annotated[int, Query(ge=5, le=720)] = 60,
+        limit: Annotated[int, Query(ge=5, le=50)] = 30,
+    ) -> dict[str, Any]:
+        """Las peores consultas de una base (log lento de Mongo), sin los valores de la consulta."""
+        svc = _mongo()
+        if source not in _analyzer_call(svc.source_ids):
+            raise HTTPException(404, "fuente desconocida")
+        return _analyzer_call(lambda: svc.slow(source, minutes, limit))
+
+    @app.post("/mongo/spans")
+    def mongo_spans(body: Annotated[MongoSpans, Body()]) -> dict[str, Any]:
+        """Para los spans de Mongo de una traza, el evento del log lento que les corresponde (si lo hay)."""
+        svc = _mongo()
+        return _analyzer_call(lambda: svc.for_spans([s.model_dump() for s in body.spans]))
+
+    @app.get("/mongo/traces")
+    def mongo_traces(
+        ns: Annotated[str, Query(pattern=NAMESPACE)],
+        timestamp: Annotated[str, Query(max_length=40)],
+        duration_ms: Annotated[float, Query(gt=0, le=3_600_000)],
+    ) -> dict[str, Any]:
+        """La traza que hizo una consulta del log lento (por colección, hora de fin y duración)."""
+        svc = _mongo()
+        return _analyzer_call(lambda: svc.traces(ns, timestamp, duration_ms))
 
     return app

@@ -115,3 +115,47 @@ def test_fanout_recibe_varias_direcciones_y_las_valida():
     assert calls == [(["10.0.58.19", "10.0.54.20"], 3600, 300)]
     assert client.get("/fanout", params={"address": '10.0.0.1" || true'}).status_code == 422
     assert client.get("/fanout").status_code == 422
+
+
+class _FakeMongo:
+    def __init__(self):
+        self.calls = []
+
+    def sources(self):
+        return [{"id": "participation_db", "name": "Mongo Participation", "labels": {}}]
+
+    def source_ids(self):
+        return {"participation_db"}
+
+    def slow(self, source, minutes, limit):
+        self.calls.append(("slow", source, minutes, limit))
+        return {"source": source, "events": []}
+
+    def for_spans(self, spans):
+        self.calls.append(("spans", [s["key"] for s in spans]))
+        return {"matches": {}, "without_source": []}
+
+    def traces(self, ns, timestamp, duration_ms):
+        self.calls.append(("traces", ns, duration_ms))
+        return {"traces": []}
+
+
+def test_mongo_valida_coleccion_fuente_y_spans():
+    fake = _FakeMongo()
+    client = TestClient(create_app(Store(":memory:"), mongo=fake))
+    assert client.get("/mongo/sources").json()["sources"] == [{"id": "participation_db", "name": "Mongo Participation"}]
+    assert client.get("/mongo/slow", params={"source": "participation_db"}).status_code == 200
+    assert client.get("/mongo/slow", params={"source": "otra"}).status_code == 404
+    span = {"key": "a", "address": "10.0.41.55", "ns": "participation_db.participations", "start_ms": 1, "end_ms": 2}
+    assert client.post("/mongo/spans", json={"spans": [span]}).status_code == 200
+    assert client.post("/mongo/spans", json={"spans": [{**span, "address": "x y"}]}).status_code == 422
+    assert client.post("/mongo/spans", json={"spans": [{**span, "ns": 'a" || b'}]}).status_code == 422
+    ok = client.get(
+        "/mongo/traces",
+        params={"ns": "participation_db.participations", "timestamp": "2026-11-24T14:29:30Z", "duration_ms": 24620},
+    )
+    assert ok.status_code == 200
+    bad = {"ns": "sin-punto", "timestamp": "x", "duration_ms": 1}
+    assert client.get("/mongo/traces", params=bad).status_code == 422
+    assert ("spans", ["a"]) in fake.calls
+    assert TestClient(create_app(Store(":memory:"))).get("/mongo/sources").status_code == 503

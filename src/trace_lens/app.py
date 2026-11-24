@@ -18,9 +18,10 @@ from trace_lens.clients import Deploys, PromClient, TempoClient, get_json
 from trace_lens.config import Settings, settings_from_env
 from trace_lens.context import service_context
 from trace_lens.engine import Engine, run_examine
-from trace_lens.entity import TtlCache, describe_entity
+from trace_lens.entity import TtlCache, describe_entity, instances_for
 from trace_lens.fanout import find_fanout
 from trace_lens.impact import deploy_impact
+from trace_lens.mongo_slow import MongoSlowService, parse_overrides
 from trace_lens.store import Store
 
 log = logging.getLogger("trace_lens")
@@ -100,6 +101,26 @@ def _describer(settings: Settings) -> Callable[[str, float | None], dict[str, An
     return describe
 
 
+def _mongo_slow(settings: Settings, tempo: TempoClient) -> MongoSlowService | None:
+    """mongo-analyzer + de qué instancia es cada dirección (stack-lens) + Tempo, con cache."""
+    if not settings.mongo_analyzer_url or not settings.stack_lens_url:
+        return None
+
+    def analyzer(path: str, params: dict[str, Any]) -> Any:
+        return get_json(f"{settings.mongo_analyzer_url}{path}", params or None, timeout=90)
+
+    def stack_get(path: str) -> dict[str, Any]:
+        return get_json(f"{settings.stack_lens_url}{path}", timeout=30)
+
+    def instance_of(address: str) -> str | None:
+        found = instances_for(address, stack_get)
+        return found[0].get("name") if found else None
+
+    return MongoSlowService(
+        analyzer, parse_overrides(settings.mongo_source_overrides), instance_of, tempo, TtlCache(ttl=300)
+    )
+
+
 def main() -> None:
     logging.basicConfig(
         level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -121,6 +142,7 @@ def main() -> None:
             lambda address, start, end, limit: find_callers(runner.tempo, address, start, end, limit),
             lambda addresses, start, end, limit: find_fanout(runner.tempo, addresses, start, end, limit),
             _describer(settings),
+            _mongo_slow(settings, runner.tempo),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),
