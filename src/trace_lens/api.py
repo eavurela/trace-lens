@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query
@@ -27,6 +28,8 @@ Caller = Callable[[str, float, float, int], dict[str, Any]]
 ADDRESS = r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$"
 #: (direcciones de un cluster, desde, hasta, trazas de muestra) -> llamadas por endpoint raíz.
 Fanner = Callable[[list[str], float, float, int], dict[str, Any]]
+#: dirección -> qué instancia es y cómo está (exporters de infraestructura).
+Describer = Callable[[str], dict[str, Any]]
 
 
 def create_app(
@@ -38,6 +41,7 @@ def create_app(
     accumulator: Accumulator | None = None,
     caller: Caller | None = None,
     fanner: Fanner | None = None,
+    describer: Describer | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -151,5 +155,29 @@ def create_app(
             raise HTTPException(422, str(exc)) from exc
         except OSError as exc:
             raise HTTPException(502, f"Tempo no respondió: {type(exc).__name__}") from exc
+
+    @app.get("/entities")
+    def entities(address: Annotated[list[str], Query(min_length=1, max_length=10)]) -> dict[str, Any]:
+        """Qué hay detrás de cada dirección que llaman los servicios (instancia, MongoDB) y cómo está.
+        Una que falla no tumba a las otras: vuelve con ``error``."""
+        if any(not re.fullmatch(ADDRESS, a) for a in address):
+            raise HTTPException(422, "dirección inválida: solo IP o nombre de host")
+        if describer is None:
+            raise HTTPException(503, "stack-lens o el Prometheus de infraestructura no están configurados")
+
+        def one(a: str) -> dict[str, Any]:
+            try:
+                return describer(a)
+            except (OSError, ValueError) as exc:
+                return {
+                    "address": a,
+                    "known": False,
+                    "kind": "unknown",
+                    "status": "unknown",
+                    "error": type(exc).__name__,
+                }
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            return {"entities": list(pool.map(one, dict.fromkeys(address)))}
 
     return app

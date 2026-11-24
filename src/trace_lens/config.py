@@ -15,6 +15,8 @@ class Settings:
     #: Host para Tempo detrás de un ALB que enruta por nombre (si se le pega por IP).
     tempo_host_header: str = ""
     stack_lens_url: str = ""
+    #: Prometheus con los exporters de máquinas y bases (node_exporter, mongodb_exporter).
+    infra_prometheus_url: str = ""
     lazy_url: str = ""
     lazy_token: str = ""
     db_path: str = "/data/trace-lens.db"
@@ -48,6 +50,7 @@ def settings_from_env() -> Settings:
         tempo_url=tempo.rstrip("/"),
         tempo_host_header=env("TEMPO_HOST_HEADER"),
         stack_lens_url=env("STACK_LENS_URL").rstrip("/"),
+        infra_prometheus_url=env("INFRA_PROMETHEUS_URL").rstrip("/"),
         lazy_url=env("LAZY_URL").rstrip("/"),
         lazy_token=env("LAZY_TOKEN"),
         db_path=env("TRACE_LENS_DB", "/data/trace-lens.db"),

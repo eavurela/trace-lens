@@ -77,6 +77,22 @@ def test_callers_responde_y_valida_la_direccion():
     assert TestClient(create_app(Store(":memory:"))).get("/callers", params={"address": "x"}).status_code == 503
 
 
+def test_entities_describe_cada_direccion_y_una_que_falla_no_tumba_a_las_otras():
+    def describer(address):
+        if address == "10.0.0.9":
+            raise OSError("stack-lens caído")
+        return {"address": address, "known": True, "kind": "mongodb", "status": "ok"}
+
+    client = TestClient(create_app(Store(":memory:"), describer=describer))
+    body = client.get("/entities", params=[("address", "10.0.41.55"), ("address", "10.0.0.9")]).json()
+    assert [(e["address"], e["status"], e.get("error")) for e in body["entities"]] == [
+        ("10.0.41.55", "ok", None),
+        ("10.0.0.9", "unknown", "OSError"),
+    ]
+    assert client.get("/entities", params={"address": "x y"}).status_code == 422
+    assert TestClient(create_app(Store(":memory:"))).get("/entities", params={"address": "x"}).status_code == 503
+
+
 def test_fanout_recibe_varias_direcciones_y_las_valida():
     calls = []
 

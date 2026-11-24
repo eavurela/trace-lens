@@ -6,6 +6,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import uvicorn
@@ -13,10 +14,11 @@ import uvicorn
 from trace_lens.accumulation import cluster_accumulation
 from trace_lens.api import create_app
 from trace_lens.callers import find_callers
-from trace_lens.clients import Deploys, PromClient, TempoClient
+from trace_lens.clients import Deploys, PromClient, TempoClient, get_json
 from trace_lens.config import Settings, settings_from_env
 from trace_lens.context import service_context
 from trace_lens.engine import Engine, run_examine
+from trace_lens.entity import TtlCache, describe_entity
 from trace_lens.fanout import find_fanout
 from trace_lens.impact import deploy_impact
 from trace_lens.store import Store
@@ -80,6 +82,19 @@ class Runner:
             self._state["last_run"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _describer(settings: Settings) -> Callable[[str], dict[str, Any]] | None:
+    """Qué hay detrás de una dirección (stack-lens + exporters), con un minuto de cache por dirección."""
+    if not settings.stack_lens_url or not settings.infra_prometheus_url:
+        return None
+    infra = PromClient(settings.infra_prometheus_url)
+    cache = TtlCache(ttl=60)
+
+    def stack_get(path: str) -> dict[str, Any]:
+        return get_json(f"{settings.stack_lens_url}{path}", timeout=30)
+
+    return lambda address: cache.get(address, lambda: describe_entity(address, stack_get, infra.query))
+
+
 def main() -> None:
     logging.basicConfig(
         level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -100,6 +115,7 @@ def main() -> None:
             lambda cluster, hours: cluster_accumulation(runner.prom, cluster, hours, time.time()),
             lambda address, start, end, limit: find_callers(runner.tempo, address, start, end, limit),
             lambda addresses, start, end, limit: find_fanout(runner.tempo, addresses, start, end, limit),
+            _describer(settings),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),
