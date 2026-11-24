@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
@@ -261,6 +262,49 @@ def find_traces(tempo: Searcher, ns: str, timestamp: str, duration_ms: float) ->
     }
 
 
+#: Trazas que se piden a Tempo por colección para cruzar toda una lista de consultas lentas.
+LIST_TRACES_LIMIT = 300
+
+
+def _traces_for_collection(tempo: Searcher, ns: str, events: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
+    """Una sola búsqueda en Tempo para todas las consultas lentas de una colección; la traza de cada una."""
+    ends = [_ts_ms(e.get("timestamp")) for e in events]
+    timed = [(e, end) for e, end in zip(events, ends, strict=True) if end is not None and e.get("durationMs")]
+    if not timed:
+        return [None] * len(events)
+    shortest = min(float(e["durationMs"]) for e, _ in timed)
+    start_s = min(end - float(e["durationMs"]) for e, end in timed) / 1000 - 30
+    end_s = max(end for _, end in timed) / 1000 + 30
+    body = tempo.search_body(trace_query(ns, shortest), start_s, end_s, LIST_TRACES_LIMIT)
+    out: list[dict[str, Any] | None] = []
+    for e, end in zip(events, ends, strict=True):
+        found = trace_candidates(body, end, float(e["durationMs"])) if end is not None and e.get("durationMs") else []
+        out.append(found[0] if found else None)
+    return out
+
+
+def attach_traces(tempo: Searcher, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Cada consulta lenta con la traza que la hizo (``trace``), o None si Tempo no la tiene: el servicio
+    no manda trazas de Mongo o ya pasó su retención. Una búsqueda por colección, no una por consulta."""
+    by_ns: dict[str, list[int]] = {}
+    for i, e in enumerate(events):
+        if isinstance(e.get("ns"), str) and "." in e["ns"]:
+            by_ns.setdefault(e["ns"], []).append(i)
+    traces: dict[int, dict[str, Any] | None] = {}
+
+    def one(ns: str) -> None:
+        idx = by_ns[ns]
+        try:
+            found = _traces_for_collection(tempo, ns, [events[i] for i in idx])
+        except (OSError, ValueError):
+            found = [None] * len(idx)
+        traces.update(zip(idx, found, strict=True))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(one, by_ns))
+    return [{**e, "trace": traces.get(i)} for i, e in enumerate(events)]
+
+
 # --- servicio ------------------------------------------------------------------------------------------
 
 
@@ -297,7 +341,8 @@ class MongoSlowService:
         return source_resolver(self.sources(), self._overrides)(instance) if instance else None
 
     def slow(self, source: str, minutes: int, limit: int) -> dict[str, Any]:
-        return slow_list(self._analyzer, source, minutes, limit)
+        found = slow_list(self._analyzer, source, minutes, limit)
+        return {**found, "events": attach_traces(self._tempo, found["events"])}
 
     def for_spans(self, spans: list[dict[str, Any]]) -> dict[str, Any]:
         return slow_for_spans(spans, self.source_of_address, self._analyzer)

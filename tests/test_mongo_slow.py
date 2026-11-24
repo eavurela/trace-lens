@@ -1,6 +1,7 @@
 import pytest
 
 from trace_lens.mongo_slow import (
+    attach_traces,
     compact_event,
     match_spans,
     parse_overrides,
@@ -122,3 +123,32 @@ def test_de_las_trazas_encontradas_se_queda_con_la_que_termina_a_la_misma_hora()
     found = trace_candidates(body, END_MS, 24620)
     assert [c["trace_id"] for c in found] == ["43962b82aa1ef0585d3011693badbd99"]
     assert found[0]["service"] == "ms-participation"
+
+
+class _FakeTempo:
+    """Una búsqueda por colección: devuelve un span que coincide solo con el primer evento."""
+
+    def __init__(self, end_ms, duration_ms):
+        self.calls = []
+        self._end_ms = end_ms
+        self._duration_ms = duration_ms
+
+    def search_body(self, query, start, end, limit):
+        self.calls.append(query)
+        span = {
+            "startTimeUnixNano": str(int((self._end_ms - self._duration_ms) * 1e6)),
+            "durationNanos": str(int(self._duration_ms * 1e6)),
+            "attributes": [{"key": "service.name", "value": {"stringValue": "ms-participation"}}],
+        }
+        return {"traces": [{"traceID": "abc", "rootServiceName": "ms-participation", "spanSet": {"spans": [span]}}]}
+
+
+def test_cada_consulta_lenta_trae_su_traza_si_la_hay_con_una_busqueda_por_coleccion():
+    first = compact_event(EVENT)
+    second = {**first, "timestamp": "2026-11-24T15:00:00+00:00", "durationMs": 900}
+    tempo = _FakeTempo(END_MS, 24620)
+    out = attach_traces(tempo, [first, second])
+    assert len(tempo.calls) == 1
+    assert out[0]["trace"]["trace_id"].endswith("abc")
+    assert out[0]["trace"]["service"] == "ms-participation"
+    assert out[1]["trace"] is None
