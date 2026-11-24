@@ -7,6 +7,8 @@
 set -euo pipefail
 
 PROMETHEUS_URL="${PROMETHEUS_URL:-http://10.0.12.207:9090}"
+# Prometheus con node_exporter y mongodb_exporter (el de Grafana); sin credenciales.
+INFRA_PROMETHEUS_URL="${INFRA_PROMETHEUS_URL:-http://10.0.47.248:9090}"
 TEMPO_URL="${TEMPO_URL:-http://tempo.internal-utn.org}"
 SECRETS="${SECRETS:-$HOME/monitoring_agent/poc/trace-lens.env}"
 
@@ -28,6 +30,7 @@ docker run -d --name trace-lens \
   -e PROMETHEUS_URL="$PROMETHEUS_URL" \
   -e TEMPO_URL="$TEMPO_URL" \
   -e STACK_LENS_URL=http://stack-lens:7200 \
+  -e INFRA_PROMETHEUS_URL="$INFRA_PROMETHEUS_URL" \
   "${env_file[@]}" \
   monitoring-agent/trace-lens:local
 docker network connect monitoring-agent trace-lens
