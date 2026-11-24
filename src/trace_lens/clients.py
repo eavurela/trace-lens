@@ -7,6 +7,7 @@ import logging
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -87,9 +88,16 @@ class Deploys:
     (Jenkins, CodeBuild, CodeDeploy). Cada fuente es opcional; si falla, se sigue con las otras."""
 
     def __init__(
-        self, lazy_url: str = "", lazy_token: str = "", stack_lens_url: str = "", lazy_env: str = "prod"
+        self,
+        lazy_url: str = "",
+        lazy_token: str = "",
+        stack_lens_url: str = "",
+        lazy_env: str = "prod",
+        ecs_name: Callable[[str], str] | None = None,
     ):
         self._lazy_url = lazy_url
+        #: service.name de las trazas → nombre del servicio en ECS (prod-back-nodeapi).
+        self._ecs_name = ecs_name or (lambda s: s)
         self._lazy_token = lazy_token
         self._stack_lens = stack_lens_url
         self._lazy_env = lazy_env
@@ -127,7 +135,7 @@ class Deploys:
         """Deploys de ECS (stack-lens acepta hasta 24 h): el fin del rollout o, si sigue, su inicio."""
         since = max(since, until - 24 * 3600)
         body = get_json(
-            f"{self._stack_lens}/ecs/{urllib.parse.quote(service, safe='')}/deploys",
+            f"{self._stack_lens}/ecs/{urllib.parse.quote(self._ecs_name(service), safe='')}/deploys",
             {"start": _iso(since), "end": _iso(until)},
         )
         out = []

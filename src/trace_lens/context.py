@@ -29,13 +29,15 @@ def iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def ecs_series(stack_lens_url: str, service: str, start: float, end: float) -> dict[str, Any]:
+def ecs_series(
+    stack_lens_url: str, service: str, start: float, end: float, ecs_name: Callable[[str], str] | None = None
+) -> dict[str, Any]:
     """CPU y memoria (% de lo reservado) como [[epoch, valor], ...], o el motivo de que no haya."""
     if not stack_lens_url:
         return {"available": False, "reason": "stack-lens no está configurado"}
     try:
         body = get_json(
-            f"{stack_lens_url}/ecs/{urllib.parse.quote(service, safe='')}/metrics",
+            f"{stack_lens_url}/ecs/{urllib.parse.quote(ecs_name(service) if ecs_name else service, safe='')}/metrics",
             {"start": iso(start), "end": iso(end), "series": "true"},
             timeout=60,
         )
@@ -56,7 +58,12 @@ def ecs_series(stack_lens_url: str, service: str, start: float, end: float) -> d
 
 
 def service_context(
-    deploys: DeploySource, stack_lens_url: str, service: str, start: float, end: float
+    deploys: DeploySource,
+    stack_lens_url: str,
+    service: str,
+    start: float,
+    end: float,
+    ecs_name: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     start = max(start, end - MAX_SECONDS)
     found = sorted(deploys(service, start, end), key=lambda d: d.at)
@@ -65,5 +72,5 @@ def service_context(
         "from": iso(start),
         "to": iso(end),
         "deploys": [{**asdict(d), "tickets": list(d.tickets)} for d in found],
-        "ecs": ecs_series(stack_lens_url, service, start, end),
+        "ecs": ecs_series(stack_lens_url, service, start, end, ecs_name),
     }

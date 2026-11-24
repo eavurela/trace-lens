@@ -17,6 +17,7 @@ from trace_lens.callers import find_callers
 from trace_lens.clients import Deploys, PromClient, TempoClient, get_json
 from trace_lens.config import Settings, settings_from_env
 from trace_lens.context import service_context
+from trace_lens.ecs_names import EcsNames
 from trace_lens.engine import Engine, run_examine
 from trace_lens.entity import TtlCache, describe_entity, instances_for
 from trace_lens.fanout import find_fanout
@@ -33,7 +34,10 @@ class Runner:
         self._store = store
         self._s = settings
         self.tempo = TempoClient(settings.tempo_url, settings.tempo_host_header)
-        self.deploys = Deploys(settings.lazy_url, settings.lazy_token, settings.stack_lens_url)
+        self.ecs_names = EcsNames(lambda: _ecs_service_names(settings.stack_lens_url))
+        self.deploys = Deploys(
+            settings.lazy_url, settings.lazy_token, settings.stack_lens_url, ecs_name=self.ecs_names
+        )
         self.prom = PromClient(settings.prometheus_url)
         self._engine = Engine(store, self.prom, self.tempo, self.deploys, settings)
         self._state: dict[str, Any] = {"last_run": None, "last_error": None, "last_stats": None}
@@ -81,6 +85,14 @@ class Runner:
             self._state["last_error"] = f"{type(exc).__name__}: {exc}"
         finally:
             self._state["last_run"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _ecs_service_names(stack_lens_url: str) -> list[str]:
+    """Los servicios ECS que conoce stack-lens (todos, no solo los con problemas)."""
+    if not stack_lens_url:
+        return []
+    rows = get_json(f"{stack_lens_url}/ecs/services", {"problems": "false"}, timeout=30)
+    return [str(r["name"]) for r in rows if isinstance(r, dict) and r.get("name")]
 
 
 def _describer(settings: Settings) -> Callable[[str, float | None], dict[str, Any]] | None:
@@ -136,7 +148,9 @@ def main() -> None:
             lambda svc, ep, kind, start, end, limit: run_examine(
                 runner.tempo, svc, ep, kind, start, end, limit
             ),
-            lambda svc, start, end: service_context(runner.deploys, settings.stack_lens_url, svc, start, end),
+            lambda svc, start, end: service_context(
+                runner.deploys, settings.stack_lens_url, svc, start, end, runner.ecs_names
+            ),
             runner.impact,
             lambda cluster, hours: cluster_accumulation(runner.prom, cluster, hours, time.time()),
             lambda address, start, end, limit: find_callers(runner.tempo, address, start, end, limit),
