@@ -231,12 +231,14 @@ def create_app(
         source: Annotated[str, Query(pattern=SOURCE)],
         minutes: Annotated[int, Query(ge=5, le=720)] = 60,
         limit: Annotated[int, Query(ge=5, le=50)] = 30,
+        traces: bool = False,
     ) -> dict[str, Any]:
-        """Las peores consultas de una base (log lento de Mongo), sin los valores de la consulta."""
+        """Las peores consultas de una base (log lento de Mongo), sin los valores de la consulta. Con
+        ``traces=true`` suma la traza de cada una (lento: una búsqueda en Tempo por consulta)."""
         svc = _mongo()
         if source not in _analyzer_call(svc.source_ids):
             raise HTTPException(404, "fuente desconocida")
-        return _analyzer_call(lambda: svc.slow(source, minutes, limit))
+        return _analyzer_call(lambda: svc.slow(source, minutes, limit, traces))
 
     @app.post("/mongo/spans")
     def mongo_spans(body: Annotated[MongoSpans, Body()]) -> dict[str, Any]:

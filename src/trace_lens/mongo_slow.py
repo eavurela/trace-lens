@@ -330,8 +330,12 @@ class MongoSlowService:
         instance = self._cache.get(f"mongo:instance:{address}", lambda: self._instance_of(address))
         return source_resolver(self.sources(), self._overrides)(instance) if instance else None
 
-    def slow(self, source: str, minutes: int, limit: int) -> dict[str, Any]:
+    def slow(self, source: str, minutes: int, limit: int, traces: bool = False) -> dict[str, Any]:
+        """Sin ``traces`` es inmediato; con ``traces`` busca la traza de cada consulta (puede tardar un minuto:
+        la pantalla la busca de a una, cuando se la piden)."""
         found = slow_list(self._analyzer, source, minutes, limit)
+        if not traces:
+            return found
         return {**found, "events": attach_traces(self._tempo, found["events"], self._cache)}
 
     def for_spans(self, spans: list[dict[str, Any]]) -> dict[str, Any]:

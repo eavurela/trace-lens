@@ -127,8 +127,8 @@ class _FakeMongo:
     def source_ids(self):
         return {"participation_db"}
 
-    def slow(self, source, minutes, limit):
-        self.calls.append(("slow", source, minutes, limit))
+    def slow(self, source, minutes, limit, traces=False):
+        self.calls.append(("slow", source, minutes, limit, traces))
         return {"source": source, "events": []}
 
     def for_spans(self, spans):
@@ -158,4 +158,6 @@ def test_mongo_valida_coleccion_fuente_y_spans():
     bad = {"ns": "sin-punto", "timestamp": "x", "duration_ms": 1}
     assert client.get("/mongo/traces", params=bad).status_code == 422
     assert ("spans", ["a"]) in fake.calls
+    # La lista no busca trazas salvo que se pida (la pantalla las busca de a una).
+    assert ("slow", "participation_db", 60, 30, False) in fake.calls
     assert TestClient(create_app(Store(":memory:"))).get("/mongo/sources").status_code == 503
