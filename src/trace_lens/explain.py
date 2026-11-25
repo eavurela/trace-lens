@@ -42,7 +42,13 @@ class Deploy:
 
 #: Lo que figura como deploy pero no cambia lo que corre: no explica un hallazgo.
 NOT_A_CHANGE = frozenset({"same_code", "build"})
-_KIND_WORDS = {"code": "un cambio de código", "config": "un cambio de configuración", "rollback": "un rollback"}
+_KIND_WORDS = {
+    "code": "un cambio de código",
+    "config": "un cambio de configuración",
+    "rollback": "un rollback",
+    "same_code": "un deploy sin cambios (escalado o reinicio)",
+    "build": "un build",
+}
 
 
 def change_words(d: Deploy) -> str:

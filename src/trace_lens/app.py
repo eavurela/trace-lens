@@ -12,11 +12,15 @@ from typing import Any
 import uvicorn
 
 from trace_lens.accumulation import cluster_accumulation
+from trace_lens.anatomy_job import AnatomyJob
+from trace_lens.anatomy_store import AnatomyStore
 from trace_lens.api import create_app
+from trace_lens.brief import BriefService
 from trace_lens.callers import find_callers
 from trace_lens.clients import Deploys, PromClient, TempoClient, get_json
 from trace_lens.config import Settings, settings_from_env
 from trace_lens.context import service_context
+from trace_lens.detect import EndpointStats
 from trace_lens.ecs_names import EcsNames
 from trace_lens.engine import Engine, run_examine
 from trace_lens.entity import TtlCache, describe_entity, instances_for
@@ -43,10 +47,26 @@ class Runner:
         self._engine = Engine(store, self.prom, self.tempo, self.deploys, settings)
         self._state: dict[str, Any] = {"last_run": None, "last_error": None, "last_stats": None}
         self._last_prune = 0.0
+        self.anatomy_store = AnatomyStore(settings.db_path)
+        self._anatomy = AnatomyJob(self.anatomy_store, self.tempo, settings.anatomy_sample)
+        self._anatomy_state: dict[str, Any] = {"last_run": None, "last_error": None, "last_stats": None}
+        self.brief = BriefService(
+            store,
+            self.anatomy_store,
+            self.prom.query,
+            self.deploys,
+            self.stats,
+            settings.window_seconds,
+            name_of=_instance_namer(settings.stack_lens_url),
+        )
+
+    def stats(self) -> list[EndpointStats]:
+        return self._engine.last_stats
 
     def status(self) -> dict[str, Any]:
         return {
             "detector": dict(self._state),
+            "anatomy": dict(self._anatomy_state),
             "sources": {
                 "lazy": bool(self._s.lazy_url and self._s.lazy_token),
                 "stack_lens": bool(self._s.stack_lens_url),
@@ -70,6 +90,29 @@ class Runner:
 
     def start(self) -> None:
         threading.Thread(target=self._loop, name="detector", daemon=True).start()
+        if self._s.anatomy_seconds > 0:
+            threading.Thread(target=self._anatomy_loop, name="anatomy", daemon=True).start()
+
+    def _anatomy_loop(self) -> None:
+        # Espera la primera lectura de Prometheus del detector: de ahí salen los endpoints.
+        while not self._engine.last_stats:
+            time.sleep(10)
+        while True:
+            try:
+                active = {
+                    (i["service"], i["endpoint"])
+                    for i in self._store.insights(state="active", limit=500)
+                    if i["span_kind"] == "server"
+                }
+                stats = self._anatomy.run(self._engine.last_stats, active, self._s.anatomy_endpoints)
+                self.anatomy_store.prune(time.time() - self._s.anatomy_retention_days * DAY)
+                self._anatomy_state.update(last_stats=stats, last_error=None)
+            except Exception as exc:  # noqa: BLE001 - el loop no muere; el error queda en /health
+                log.exception("falló la anatomía")
+                self._anatomy_state["last_error"] = f"{type(exc).__name__}: {exc}"
+            finally:
+                self._anatomy_state["last_run"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            time.sleep(self._s.anatomy_seconds)
 
     def _loop(self) -> None:
         while True:
@@ -88,6 +131,22 @@ class Runner:
             self._state["last_error"] = f"{type(exc).__name__}: {exc}"
         finally:
             self._state["last_run"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _instance_namer(stack_lens_url: str) -> Callable[[str], str | None] | None:
+    """IP → nombre de la instancia EC2 según stack-lens, con 10 minutos de cache."""
+    if not stack_lens_url:
+        return None
+    cache = TtlCache(ttl=600)
+
+    def stack_get(path: str) -> dict[str, Any]:
+        return get_json(f"{stack_lens_url}{path}", timeout=30)
+
+    def name_of(ip: str) -> str | None:
+        found = cache.get(ip, lambda: instances_for(ip, stack_get))
+        return found[0].get("name") if found else None
+
+    return name_of
 
 
 def _ecs_service_names(stack_lens_url: str) -> list[str]:
@@ -160,6 +219,7 @@ def main() -> None:
             lambda addresses, start, end, limit: find_fanout(runner.tempo, addresses, start, end, limit),
             _describer(settings),
             _mongo_slow(settings, runner.tempo),
+            runner.brief,
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),

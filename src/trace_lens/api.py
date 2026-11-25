@@ -8,7 +8,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, Literal
 
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from trace_lens.store import Store
@@ -63,8 +63,54 @@ def create_app(
     fanner: Fanner | None = None,
     describer: Describer | None = None,
     mongo: Any | None = None,
+    briefer: Any | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
+
+    @app.get("/services/{service}/brief")
+    def service_brief(
+        service: Annotated[str, Path(pattern=NAME)],
+        hours: Annotated[int, Query(ge=1, le=24)] = 1,
+    ) -> dict[str, Any]:
+        """Un servicio en una respuesta, ya calculado: hallazgos abiertos, endpoints más pesados con su
+        anatomía, de quién depende y quién lo llama (grafo de Tempo) y los cambios de 24 h con su tipo."""
+        if briefer is None:
+            raise HTTPException(503, "brief no configurado")
+        return briefer.brief(service, hours)
+
+    @app.get("/anatomy")
+    def anatomy(
+        service: Annotated[str, Query(pattern=NAME)],
+        endpoint: Annotated[str, Query(pattern=NAME)],
+    ) -> dict[str, Any]:
+        """Dónde se va el tiempo de un endpoint (última muestra de trazas lentas), ayer a esta hora y en el día."""
+        if briefer is None:
+            raise HTTPException(503, "anatomía no configurada")
+        found = briefer.anatomy(service, endpoint)
+        if found is None:
+            raise HTTPException(404, "sin anatomía para ese endpoint (no está entre los que se muestrean)")
+        return found
+
+    @app.get("/sinks")
+    def sinks(hours: Annotated[int, Query(ge=1, le=24)] = 2) -> dict[str, Any]:
+        """Cuellos que no se ven: llamadas sin trazas (o a una base) que se llevan más de la mitad de los
+        pedidos lentos, con los endpoints que afectan."""
+        if briefer is None:
+            raise HTTPException(503, "anatomía no configurada")
+        return briefer.sinks(hours)
+
+    @app.get("/dependencies")
+    def dependencies(
+        service: Annotated[str, Query(pattern=NAME)],
+        hours: Annotated[int, Query(ge=1, le=24)] = 1,
+    ) -> dict[str, Any]:
+        """Lo que llama el servicio y quién lo llama, con tráfico, error y p95 contra ayer (sin leer trazas)."""
+        if briefer is None:
+            raise HTTPException(503, "dependencias no configuradas")
+        try:
+            return briefer.dependencies(service, hours)
+        except OSError as exc:
+            raise HTTPException(502, f"Prometheus no respondió: {type(exc).__name__}") from exc
 
     @app.get("/health")
     def health() -> dict[str, Any]:

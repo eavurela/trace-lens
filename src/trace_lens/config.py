@@ -37,6 +37,11 @@ class Settings:
     #: Un hallazgo se cierra si no aparece durante este tiempo.
     resolve_after_seconds: int = 300
     retention_days: int = 30
+    #: Anatomía de endpoints: cada cuánto (0 = apagada), cuántos endpoints y cuántas trazas por endpoint.
+    anatomy_seconds: int = 900
+    anatomy_endpoints: int = 20
+    anatomy_sample: int = 8
+    anatomy_retention_days: int = 7
     thresholds: Thresholds = Thresholds()
 
 
@@ -62,4 +67,7 @@ def settings_from_env() -> Settings:
         tz=env("TZ_NAME", "America/Argentina/Buenos_Aires"),
         poll_seconds=int(env("POLL_SECONDS", "120")),
         window_seconds=int(env("WINDOW_SECONDS", "600")),
+        anatomy_seconds=int(env("ANATOMY_SECONDS", "900")),
+        anatomy_endpoints=int(env("ANATOMY_ENDPOINTS", "20")),
+        anatomy_sample=int(env("ANATOMY_SAMPLE", "8")),
     )

@@ -204,15 +204,19 @@ class Engine:
         self._deploys = deploys
         self._s = settings
         self._now = now
+        self.last_stats: list[EndpointStats] = []
 
     def run_once(self) -> dict[str, int]:
         now = self._now()
         queries = stats_queries(self._s.window_seconds)
         results = {name: self._prom.query(q) for name, q in queries.items()}
         codes = collect_codes(results.get("codes") or [])
+        stats = collect_stats(results)
+        #: Lo último que se leyó de Prometheus: lo usan la anatomía y el brief sin volver a consultar.
+        self.last_stats = stats
         findings = [
             replace(f, codes=codes.get((f.service, f.endpoint, _PROM_KIND[f.span_kind]), ()))
-            for f in detect(collect_stats(results), self._s.thresholds)
+            for f in detect(stats, self._s.thresholds)
         ]
 
         seen: set[str] = set()
