@@ -37,6 +37,9 @@ def graph_queries(service: str, hours: int) -> dict[str, str]:
                 f"(rate({PREFIX}_{seconds}_seconds_bucket{{{sel}}}[{w}]{offset})))"
             )
         out[f"{side}_failed"] = f"sum by ({other}) (rate({PREFIX}_failed_total{{{sel}}}[{w}]))"
+        out[f"{side}_failed_yesterday"] = (
+            f"sum by ({other}) (rate({PREFIX}_failed_total{{{sel}}}[{w}] offset 1d))"
+        )
     return out
 
 
@@ -66,6 +69,7 @@ def _rows(results: dict[str, list[dict[str, Any]]], side: str, label: str) -> li
     p95 = _by(results, f"{side}_p95", label)
     p95_y = _by(results, f"{side}_p95_yesterday", label)
     failed = _by(results, f"{side}_failed", label)
+    failed_y = _by(results, f"{side}_failed_yesterday", label)
     rows = []
     for name, r in rate.items():
         if r < MIN_RATE:
@@ -80,6 +84,9 @@ def _rows(results: dict[str, list[dict[str, Any]]], side: str, label: str) -> li
                 "per_min": round(r * 60, 1),
                 "per_min_yesterday": round(rate_y[name] * 60, 1) if name in rate_y else None,
                 "error_pct": round(100 * failed.get(name, 0.0) / r, 2),
+                "error_pct_yesterday": (
+                    round(100 * failed_y.get(name, 0.0) / rate_y[name], 2) if rate_y.get(name) else None
+                ),
                 "p95_ms": round(p95[name] * 1000) if name in p95 else None,
                 "p95_ms_yesterday": round(p95_y[name] * 1000) if name in p95_y else None,
             }

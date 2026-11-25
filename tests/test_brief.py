@@ -79,8 +79,12 @@ def test_dependencies_from_the_service_graph() -> None:
                 _sample({"server": "10.0.41.55", "connection_type": "database"}, 0.5),
                 _sample({"server": "noise", "connection_type": ""}, 0.0001),
             ]
+        if 'client="back-nodeapi"' in q and "failed" in q and "offset" in q:
+            return [_sample({"server": "ms-auth"}, 0.01)]
         if 'client="back-nodeapi"' in q and "failed" in q:
             return [_sample({"server": "ms-auth"}, 0.1)]
+        if 'client="back-nodeapi"' in q and "_total" in q and "offset" in q:
+            return [_sample({"server": "ms-auth", "connection_type": ""}, 1.0)]
         if 'client="back-nodeapi"' in q and "client_seconds" in q and "offset" not in q:
             return [_sample({"server": "ms-auth"}, 0.05)]
         if 'server="back-nodeapi"' in q and "_total" in q and "failed" not in q and "offset" not in q:
@@ -91,6 +95,7 @@ def test_dependencies_from_the_service_graph() -> None:
     assert [(r["name"], r["type"]) for r in deps["calls"]] == [("ms-auth", "servicio"), ("10.0.41.55", "base")]
     auth = deps["calls"][0]
     assert (auth["per_min"], auth["error_pct"], auth["p95_ms"]) == (120.0, 5.0, 50)
+    assert (auth["per_min_yesterday"], auth["error_pct_yesterday"]) == (60.0, 1.0)
     assert deps["called_by"][0]["name"] == "front-julia"
 
 
