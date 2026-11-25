@@ -63,6 +63,16 @@ def test_deploys_include_ecs_rollouts(monkeypatch: pytest.MonkeyPatch) -> None:
         (600.0, "ecs", "demo-api:7", "completed")
     ]
 
+def test_deploys_carry_the_kind_from_stack_lens(monkeypatch: pytest.MonkeyPatch) -> None:
+    changes = {"changes": [{"what": "codedeploy_deployment", "application": "felipe", "result": "Succeeded",
+                            "started": "1970-01-01T00:05:00+00:00", "change_kind": "same_code"}]}
+    ecs = {"deploys": [{"deployment": "ecs-svc/1", "started": None, "finished": "1970-01-01T00:10:00+00:00",
+                        "state": "completed", "task_definition": "demo-api:7", "change_kind": "config"}]}
+    monkeypatch.setattr(clients, "get_json", _fake_get({"/changes": changes, "/deploys": ecs}))
+    found = clients.Deploys(stack_lens_url="http://lens")("demo-api", 0, 3600)
+    assert sorted((d.source, d.kind) for d in found) == [("codedeploy_deployment", "same_code"), ("ecs", "config")]
+
+
 
 def test_deploys_ignore_non_ecs_service(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clients, "get_json", _fake_get({"/changes": {"changes": []}, "/deploys": _http(404)}))

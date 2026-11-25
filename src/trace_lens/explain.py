@@ -35,6 +35,19 @@ class Deploy:
     author: str = ""
     tickets: tuple[str, ...] = ()
     status: str = ""
+    #: Qué cambió según stack-lens: code, config, rollback, same_code (escalado, reinicio), build, unknown.
+    kind: str = ""
+    reason: str = ""
+
+
+#: Lo que figura como deploy pero no cambia lo que corre: no explica un hallazgo.
+NOT_A_CHANGE = frozenset({"same_code", "build"})
+_KIND_WORDS = {"code": "un cambio de código", "config": "un cambio de configuración", "rollback": "un rollback"}
+
+
+def change_words(d: Deploy) -> str:
+    """'un cambio de código', 'un cambio de configuración', 'un rollback' o 'un deploy' si no se sabe."""
+    return _KIND_WORDS.get(d.kind, "un deploy")
 
 
 def deploy_label(d: Deploy) -> str:
@@ -81,7 +94,7 @@ def match_deploy(
 ) -> Deploy | None:
     """El deploy que más probablemente lo causó: el último antes del inicio (hasta 30 min), o uno que
     estaba en curso (hasta 5 min después: el rollout tarda)."""
-    window = [d for d in deploys if start - before <= d.at <= start + after]
+    window = [d for d in deploys if start - before <= d.at <= start + after and d.kind not in NOT_A_CHANGE]
     prior = [d for d in window if d.at <= start]
     if prior:
         return max(prior, key=lambda d: d.at)
@@ -200,8 +213,9 @@ def summarize(
     if deploy is not None and start is not None:
         minutes = round(abs(start - deploy.at) / 60)
         what = f"({deploy_label(deploy)})"
+        words = change_words(deploy)
         if deploy.at <= start:
-            text += f" Empezó {minutes} min después de un deploy {what}."
+            text += f" Empezó {minutes} min después de {words} {what}."
         else:
-            text += f" Hubo un deploy {minutes} min después de que empezara {what}."
+            text += f" Hubo {words} {minutes} min después de que empezara {what}."
     return text

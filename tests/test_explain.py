@@ -117,3 +117,17 @@ def test_summary_of_a_failing_dependency():
     assert summarize(lat, start=None, causes=[], deploy=None, tz=tz) == (
         "Las llamadas de svc-a a DynamoDB.GetItem tardan 900 ms en p95 (lo habitual es 100 ms)."
     )
+
+
+def test_match_deploy_skips_changes_that_keep_the_code():
+    scale = Deploy(at=T0 - 60, source="codedeploy_deployment", service="svc-a", detail="felipe", kind="same_code")
+    build = Deploy(at=T0 - 30, source="codebuild_build", service="svc-a", detail="b", kind="build")
+    real = Deploy(at=T0 - 600, source="ecs", service="svc-a", detail="svc-a:9", kind="code")
+    assert match_deploy([scale, build, real], start=T0) is real
+    assert match_deploy([scale, build], start=T0) is None
+
+
+def test_summary_names_the_kind_of_change():
+    config = Deploy(at=T0 - 180, source="ecs", service="svc-a", detail="svc-a:9", kind="config")
+    text = summarize(finding(), start=T0, causes=[], deploy=config, tz="America/Argentina/Buenos_Aires")
+    assert text.endswith("Empezó 3 min después de un cambio de configuración (ecs: svc-a:9).")

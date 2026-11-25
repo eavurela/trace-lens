@@ -20,6 +20,7 @@ from trace_lens.context import service_context
 from trace_lens.ecs_names import EcsNames
 from trace_lens.engine import Engine, run_examine
 from trace_lens.entity import TtlCache, describe_entity, instances_for
+from trace_lens.explain import NOT_A_CHANGE
 from trace_lens.fanout import find_fanout
 from trace_lens.impact import deploy_impact
 from trace_lens.mongo_slow import MongoSlowService, parse_overrides
@@ -53,13 +54,15 @@ class Runner:
         }
 
     def impact(self, service: str, at: float | None, minutes: int) -> dict[str, Any]:
-        """Antes y después del deploy en ``at`` (o del último de 24 h que no sea un build)."""
+        """Antes y después del deploy en ``at`` (o del último de 24 h que cambió algo: ni un build ni un
+        escalado o reinicio con el mismo código)."""
         now = time.time()
         found = [d for d in self.deploys(service, now - DAY, now) if "build" not in d.source]
         if at is None:
-            if not found:
-                raise LookupError(f"{service} no tuvo deploys en las últimas 24 h")
-            deploy = max(found, key=lambda d: d.at)
+            changes = [d for d in found if d.kind not in NOT_A_CHANGE]
+            if not changes:
+                raise LookupError(f"{service} no tuvo deploys que cambiaran código o configuración en 24 h")
+            deploy = max(changes, key=lambda d: d.at)
         else:
             near = [d for d in found if abs(d.at - at) <= 600]
             deploy = min(near, key=lambda d: abs(d.at - at)) if near else None

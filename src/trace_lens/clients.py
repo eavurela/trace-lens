@@ -145,7 +145,17 @@ class Deploys:
                 continue
             detail = d.get("task_definition") or str(d.get("deployment"))
             status = d.get("state") or ""
-            out.append(Deploy(at=at, source="ecs", service=service, detail=detail, status=status))
+            out.append(
+                Deploy(
+                    at=at,
+                    source="ecs",
+                    service=service,
+                    detail=detail,
+                    status=status,
+                    kind=str(d.get("change_kind") or ""),
+                    reason=str(d.get("change_reason") or ""),
+                )
+            )
         return out
 
     def _changes(self, service: str) -> list[Deploy]:
@@ -160,7 +170,14 @@ class Deploys:
             status = str(c.get("result") or c.get("status") or "").lower()
             commit = c.get("commit") or ""
             deploy = Deploy(
-                at=at, source=what, service=service, detail=str(name), commit=commit, status=status
+                at=at,
+                source=what,
+                service=service,
+                detail=str(name),
+                commit=commit,
+                status=status,
+                kind=str(c.get("change_kind") or ""),
+                reason=str(c.get("change_reason") or ""),
             )
             out.append(deploy)
         return out
@@ -194,4 +211,6 @@ def lazy_deploy(service: str, run: dict[str, Any], env: str) -> Deploy | None:
         author=str(run.get("commit_author") or ""),
         tickets=tuple(str(t) for t in tickets[:10]),
         status=str(run.get("verdict") or run.get("status") or "").lower(),
+        # Una corrida de Lazy compila y despliega un commit: código nuevo.
+        kind="code",
     )
