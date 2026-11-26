@@ -27,6 +27,7 @@ from trace_lens.entity import TtlCache, describe_entity, instances_for
 from trace_lens.explain import NOT_A_CHANGE
 from trace_lens.fanout import find_fanout
 from trace_lens.impact import deploy_impact
+from trace_lens.mongo_origin import OriginResolver
 from trace_lens.mongo_slow import MongoSlowService, parse_overrides
 from trace_lens.store import Store
 
@@ -195,6 +196,18 @@ def _mongo_slow(settings: Settings, tempo: TempoClient) -> MongoSlowService | No
     )
 
 
+def _originer(settings: Settings, runner: Runner) -> Callable[[str, str, float], dict[str, Any]] | None:
+    """IP de origen de una consulta lenta → servicio (stack-lens + Tempo), con 10 minutos de cache."""
+    if not settings.stack_lens_url:
+        return None
+
+    def ip_body(ip: str) -> dict[str, Any]:
+        return get_json(f"{settings.stack_lens_url}/ip/{ip}", timeout=30)
+
+    vpn = frozenset(ip.strip() for ip in settings.vpn_nat_ips.split(",") if ip.strip())
+    return OriginResolver(ip_body, runner.tempo, runner.ecs_names, TtlCache(ttl=600), vpn).origin
+
+
 def main() -> None:
     logging.basicConfig(
         level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -220,6 +233,7 @@ def main() -> None:
             _describer(settings),
             _mongo_slow(settings, runner.tempo),
             runner.brief,
+            _originer(settings, runner),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),

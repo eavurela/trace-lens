@@ -20,6 +20,8 @@ class Settings:
     #: mongo-analyzer (log lento de Mongo) y las fuentes cuyo host del log no es el nombre de la instancia.
     mongo_analyzer_url: str = ""
     mongo_source_overrides: str = ""
+    #: IPs con las que llega a la VPC lo que entra por la VPN (NAT): en Mongo lento se informan como VPN.
+    vpn_nat_ips: str = "10.0.11.95"
     lazy_url: str = ""
     lazy_token: str = ""
     db_path: str = "/data/trace-lens.db"
@@ -61,6 +63,7 @@ def settings_from_env() -> Settings:
         infra_prometheus_url=env("INFRA_PROMETHEUS_URL").rstrip("/"),
         mongo_analyzer_url=env("MONGO_ANALYZER_URL").rstrip("/"),
         mongo_source_overrides=env("MONGO_SOURCE_OVERRIDES"),
+        vpn_nat_ips=env("VPN_NAT_IPS", "10.0.11.95"),
         lazy_url=env("LAZY_URL").rstrip("/"),
         lazy_token=env("LAZY_TOKEN"),
         db_path=env("TRACE_LENS_DB", "/data/trace-lens.db"),

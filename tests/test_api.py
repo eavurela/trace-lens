@@ -161,3 +161,22 @@ def test_mongo_valida_coleccion_fuente_y_spans():
     # La lista no busca trazas salvo que se pida (la pantalla las busca de a una).
     assert ("slow", "participation_db", 60, 30, False) in fake.calls
     assert TestClient(create_app(Store(":memory:"))).get("/mongo/sources").status_code == 503
+
+
+def test_mongo_origins_valida_la_clave_y_no_tumba_por_una_que_falla():
+    def originer(ip, db, at):
+        if ip == "10.0.0.2":
+            raise OSError("stack-lens")
+        return {"service": "ms-learningproposal", "candidates": ["ms-learningproposal"], "how": "unico"}
+
+    client = TestClient(create_app(Store(":memory:"), originer=originer))
+    keys = ["10.0.60.121|lp_db.lps|1795700000", "10.0.0.2|lp_db.lps|1795700000"]
+    ok = client.get("/mongo/origins", params={"key": keys})
+    assert ok.status_code == 200
+    got = ok.json()["origins"]
+    assert got[0]["service"] == "ms-learningproposal"
+    assert got[1]["service"] is None and got[1]["error"] == "OSError"
+    assert client.get("/mongo/origins", params={"key": 'x" || y|lp_db.lps|1795700000'}).status_code == 422
+    assert TestClient(create_app(Store(":memory:"))).get(
+        "/mongo/origins", params={"key": "10.0.60.121|lp_db.lps|1795700000"}
+    ).status_code == 503

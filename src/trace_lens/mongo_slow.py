@@ -262,6 +262,45 @@ def find_traces(tempo: Searcher, ns: str, timestamp: str, duration_ms: float) ->
     }
 
 
+# --- hallazgo → base -------------------------------------------------------------------------------
+
+_SERVICE = re.compile(r"^[\w.-]{1,100}$")
+_OPERATION = re.compile(r"^[\w .$:/-]{1,120}$")
+#: Donde un span de Mongo nombra al servidor y a la base (convención nueva y vieja).
+_PEER = ("server.address", "net.peer.name", "network.peer.address")
+_DB_ATTR = ("db.namespace", "db.name")
+
+
+def source_query(service: str, operation: str) -> str:
+    """Spans de Mongo de ``service`` con ese nombre de operación (``aggregate $cmd``), con servidor y base."""
+    if not _SERVICE.fullmatch(service) or not _OPERATION.fullmatch(operation):
+        raise ValueError("servicio u operación inválidos")
+    selected = ", ".join(f"span.{a}" for a in (*_PEER, *_DB_ATTR))
+    return (
+        # Sin db.system: la instrumentación de Mongo de algunos servicios no lo manda.
+        f'{{resource.service.name="{service}" && kind=client && name="{operation}"}}'
+        f" | select({selected})"
+    )
+
+
+def common_target(body: dict[str, Any]) -> tuple[str | None, str | None]:
+    """El servidor y la base que más aparecen en los spans de la búsqueda."""
+    peers: dict[str, int] = {}
+    dbs: dict[str, int] = {}
+    for trace in body.get("traces") or []:
+        for span_set in _span_sets(trace):
+            for sp in span_set.get("spans") or []:
+                attrs = {a.get("key"): (a.get("value") or {}).get("stringValue") for a in sp.get("attributes") or []}
+                peer = next((attrs[k] for k in _PEER if attrs.get(k) and attrs[k] != "nil"), None)
+                db = next((attrs[k] for k in _DB_ATTR if attrs.get(k) and attrs[k] != "nil"), None)
+                if peer:
+                    peers[peer] = peers.get(peer, 0) + 1
+                if db:
+                    dbs[db] = dbs.get(db, 0) + 1
+    top = lambda counts: max(counts, key=counts.__getitem__) if counts else None  # noqa: E731
+    return top(peers), top(dbs)
+
+
 #: Búsquedas en Tempo a la vez al cruzar una lista (cada una mira 30 s alrededor de la consulta: ~1-2 s).
 LIST_SEARCHES_IN_PARALLEL = 8
 
@@ -343,3 +382,18 @@ class MongoSlowService:
 
     def traces(self, ns: str, timestamp: str, duration_ms: float) -> dict[str, Any]:
         return find_traces(self._tempo, ns, timestamp, duration_ms)
+
+    def source_for(self, service: str, operation: str, minutes: int = 60) -> dict[str, Any]:
+        """La fuente del analyzer de las llamadas a Mongo de un hallazgo (servicio + operación): el servidor
+        al que van esas llamadas según las trazas; si no se reconoce, la base si se llama como una fuente."""
+
+        def load() -> dict[str, Any]:
+            end = datetime.now(UTC).timestamp()
+            body = self._tempo.search_body(source_query(service, operation), end - minutes * 60, end, 20)
+            address, db = common_target(body)
+            source = self.source_of_address(address) if address else None
+            if source is None and db in self.source_ids():
+                source = db
+            return {"service": service, "operation": operation, "address": address, "db": db, "source": source}
+
+        return dict(self._cache.get(f"mongo:source-for:{service}|{operation}", load))

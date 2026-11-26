@@ -158,3 +158,26 @@ def test_cada_consulta_lenta_trae_su_traza_si_la_hay_y_queda_en_cache():
     # La segunda vez sale del cache, sin volver a buscar.
     attach_traces(tempo, [first, second], cache)
     assert len(tempo.calls) == 2
+
+
+def test_la_fuente_de_un_hallazgo_sale_del_servidor_mas_llamado():
+    from trace_lens.mongo_slow import common_target, source_query
+
+    def span(peer, db):
+        return {
+            "attributes": [
+                {"key": "server.address", "value": {"stringValue": peer}},
+                {"key": "db.name", "value": {"stringValue": db}},
+            ]
+        }
+
+    body = {
+        "traces": [
+            {"spanSets": [{"spans": [span("10.0.41.55", "participation_db"), span("10.0.41.55", "participation_db")]}]},
+            {"spanSets": [{"spans": [span("10.0.9.9", "otra_db")]}]},
+        ]
+    }
+    assert common_target(body) == ("10.0.41.55", "participation_db")
+    assert 'name="aggregate $cmd"' in source_query("ms-participation", "aggregate $cmd")
+    with pytest.raises(ValueError):
+        source_query("ms-participation", 'x" || true')

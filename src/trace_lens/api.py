@@ -36,6 +36,10 @@ ENTITY_MAX_AGE_S = 30 * 24 * 3600
 #: base.colección de Mongo.
 NAMESPACE = r"^[\w-]{1,64}\.[\w.-]{1,120}$"
 SOURCE = r"^[\w-]{1,64}$"
+#: (IP de origen, base.colección, momento) -> qué servicio hizo una consulta lenta de Mongo.
+Originer = Callable[[str, str, float], dict[str, Any]]
+#: "ip|base.colección|epoch" de una consulta del log lento.
+ORIGIN_KEY = r"^\d{1,3}(?:\.\d{1,3}){3}\|[\w-]{1,64}\.[\w.-]{1,120}\|\d{9,11}$"
 
 
 class MongoSpan(BaseModel):
@@ -64,6 +68,7 @@ def create_app(
     describer: Describer | None = None,
     mongo: Any | None = None,
     briefer: Any | None = None,
+    originer: Originer | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -301,5 +306,37 @@ def create_app(
         """La traza que hizo una consulta del log lento (por colección, hora de fin y duración)."""
         svc = _mongo()
         return _analyzer_call(lambda: svc.traces(ns, timestamp, duration_ms))
+
+    @app.get("/mongo/source-for")
+    def mongo_source_for(
+        service: Annotated[str, Query(pattern=r"^[\w.-]{1,100}$")],
+        operation: Annotated[str, Query(pattern=r"^[\w .$:/-]{1,120}$")],
+    ) -> dict[str, Any]:
+        """La base (fuente del analyzer) a la que van las llamadas de un hallazgo de Mongo."""
+        svc = _mongo()
+        return _analyzer_call(lambda: svc.source_for(service, operation))
+
+    @app.get("/mongo/origins")
+    def mongo_origins(
+        key: Annotated[list[str], Query(min_length=1, max_length=30)],
+    ) -> dict[str, Any]:
+        """Qué servicio hizo cada consulta lenta (``key`` = ``ip|base.colección|epoch``): los servicios ECS que
+        tenían tareas en esa IP en ese momento, desempatados con los que llaman a esa colección según las trazas."""
+        if any(not re.fullmatch(ORIGIN_KEY, k) for k in key):
+            raise HTTPException(422, "key inválida: ip|base.colección|epoch")
+        if originer is None:
+            raise HTTPException(503, "stack-lens o Tempo no están configurados")
+        resolve = originer
+
+        def one(k: str) -> dict[str, Any]:
+            ip, ns, at = k.split("|")
+            try:
+                return {"key": k, **resolve(ip, ns, float(at))}
+            except (OSError, ValueError) as exc:
+                return {"key": k, "service": None, "candidates": [], "error": type(exc).__name__}
+
+        # De a dos: cada una puede buscar en Tempo, que con más a la vez empieza a devolver 500.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return {"origins": list(pool.map(one, dict.fromkeys(key)))}
 
     return app
