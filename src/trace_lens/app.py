@@ -208,6 +208,17 @@ def _originer(settings: Settings, runner: Runner) -> Callable[[str, str, float],
     return OriginResolver(ip_body, runner.tempo, runner.ecs_names, TtlCache(ttl=600), vpn).origin
 
 
+def _stack_get(settings: Settings) -> Callable[[str, dict[str, Any]], Any] | None:
+    """Lecturas de stack-lens para la pantalla de Clusters (la vista de nodos tarda ~10 s)."""
+    if not settings.stack_lens_url:
+        return None
+
+    def get(path: str, params: dict[str, Any]) -> Any:
+        return get_json(f"{settings.stack_lens_url}{path}", params or None, timeout=90)
+
+    return get
+
+
 def main() -> None:
     logging.basicConfig(
         level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -234,6 +245,7 @@ def main() -> None:
             _mongo_slow(settings, runner.tempo),
             runner.brief,
             _originer(settings, runner),
+            _stack_get(settings),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),

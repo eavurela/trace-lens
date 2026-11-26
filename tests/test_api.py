@@ -1,4 +1,5 @@
 import time
+import urllib.error
 
 from fastapi.testclient import TestClient
 
@@ -180,3 +181,26 @@ def test_mongo_origins_valida_la_clave_y_no_tumba_por_una_que_falla():
     assert TestClient(create_app(Store(":memory:"))).get(
         "/mongo/origins", params={"key": "10.0.60.121|lp_db.lps|1795700000"}
     ).status_code == 503
+
+
+def test_clusters_pasa_a_stack_lens_solo_lo_permitido():
+    calls = []
+
+    def stack_get(path, params):
+        calls.append((path, params))
+        if "nada" in path:
+            raise urllib.error.HTTPError(path, 404, "not found", {}, None)
+        return {"ok": True}
+
+    client = TestClient(create_app(Store(":memory:"), stack_get=stack_get))
+    assert client.get("/clusters").status_code == 200
+    assert client.get("/clusters/prod-cluster/nodes").json() == {"ok": True}
+    assert client.get("/clusters/prod-cluster/overview").status_code == 200
+    assert calls == [
+        ("/ecs/clusters", {}),
+        ("/ecs/clusters/prod-cluster/nodes", {}),
+        ("/ecs/clusters/prod-cluster/overview", {"hours": 1}),
+    ]
+    assert client.get("/clusters/nada/nodes").status_code == 404
+    assert client.get("/clusters/prod%20x/nodes").status_code == 422
+    assert TestClient(create_app(Store(":memory:"))).get("/clusters").status_code == 503

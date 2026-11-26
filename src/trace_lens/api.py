@@ -38,6 +38,10 @@ NAMESPACE = r"^[\w-]{1,64}\.[\w.-]{1,120}$"
 SOURCE = r"^[\w-]{1,64}$"
 #: (IP de origen, base.colección, momento) -> qué servicio hizo una consulta lenta de Mongo.
 Originer = Callable[[str, str, float], dict[str, Any]]
+#: (ruta de stack-lens, parámetros) -> su respuesta. Solo para la pantalla de Clusters (ver /clusters).
+StackGet = Callable[[str, dict[str, Any]], Any]
+#: Nombre de cluster ECS (lo mismo que valida stack-lens).
+CLUSTER_NAME = r"^[A-Za-z0-9_-]{1,255}$"
 #: "ip|base.colección|epoch" de una consulta del log lento.
 ORIGIN_KEY = r"^\d{1,3}(?:\.\d{1,3}){3}\|[\w-]{1,64}\.[\w.-]{1,120}\|\d{9,11}$"
 
@@ -69,6 +73,7 @@ def create_app(
     mongo: Any | None = None,
     briefer: Any | None = None,
     originer: Originer | None = None,
+    stack_get: StackGet | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -306,6 +311,34 @@ def create_app(
         """La traza que hizo una consulta del log lento (por colección, hora de fin y duración)."""
         svc = _mongo()
         return _analyzer_call(lambda: svc.traces(ns, timestamp, duration_ms))
+
+    def _stack(path: str, params: dict[str, Any] | None = None) -> Any:
+        if stack_get is None:
+            raise HTTPException(503, "stack-lens no está configurado")
+        try:
+            return stack_get(path, params or {})
+        except OSError as exc:
+            code = getattr(exc, "code", None)
+            if code == 404:
+                raise HTTPException(404, "el cluster no existe o no tiene instancias EC2") from exc
+            raise HTTPException(502, f"stack-lens no respondió: {type(exc).__name__}") from exc
+
+    # Pantalla de Clusters de front-infra: pasa a stack-lens (que calcula todo) por la misma URL de trace-lens
+    # que ya está configurada en el front, así no hay que cargar otra. Solo estas tres lecturas.
+    @app.get("/clusters")
+    def clusters() -> Any:
+        """Clusters ECS de la cuenta (stack-lens /ecs/clusters)."""
+        return _stack("/ecs/clusters")
+
+    @app.get("/clusters/{cluster}/nodes")
+    def cluster_nodes(cluster: Annotated[str, Path(pattern=CLUSTER_NAME)]) -> Any:
+        """Nodos del cluster con uso real, tareas y avisos (stack-lens /ecs/clusters/{cluster}/nodes)."""
+        return _stack(f"/ecs/clusters/{cluster}/nodes")
+
+    @app.get("/clusters/{cluster}/overview")
+    def cluster_overview(cluster: Annotated[str, Path(pattern=CLUSTER_NAME)]) -> Any:
+        """Servicios del cluster en la última hora (stack-lens /ecs/clusters/{cluster}/overview)."""
+        return _stack(f"/ecs/clusters/{cluster}/overview", {"hours": 1})
 
     @app.get("/mongo/source-for")
     def mongo_source_for(
