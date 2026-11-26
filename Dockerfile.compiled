@@ -1,7 +1,7 @@
 # trace-lens sin el código fuente: el paquete va compilado a módulos nativos (Cython).
 #   docker build -f Dockerfile.compiled -t trace-lens:compiled .
 #   docker build -f Dockerfile.compiled --target test -t trace-lens:compiled-test .
-#   docker run --rm -v "$PWD/tests:/tests:ro" trace-lens:compiled-test
+#   docker run --rm -v "$PWD/tests:/repo/tests:ro" trace-lens:compiled-test
 # La imagen final lleva solo los .so del paquete y las dependencias; ni .py, ni tests, ni .git.
 
 FROM python:3.12-slim AS build
@@ -31,12 +31,13 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7500/health', timeout=4)" || exit 1
 CMD ["trace-lens"]
 
-# Los tests de siempre contra el paquete compilado (los tests se montan, no van en la imagen).
+# Los tests de siempre contra el paquete compilado: se montan en /repo/tests (y /repo/config si los
+# tests leen la config del repo); no van en la imagen.
 FROM runtime AS test
 USER root
 RUN pip install --no-cache-dir "pytest>=8" "httpx>=0.27"
 USER app
-WORKDIR /tests
-CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "pythonpath=", "/tests"]
+WORKDIR /repo
+CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "pythonpath=", "/repo/tests"]
 
 FROM runtime AS final
