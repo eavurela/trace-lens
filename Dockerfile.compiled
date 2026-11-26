@@ -1,0 +1,42 @@
+# trace-lens sin el código fuente: el paquete va compilado a módulos nativos (Cython).
+#   docker build -f Dockerfile.compiled -t trace-lens:compiled .
+#   docker build -f Dockerfile.compiled --target test -t trace-lens:compiled-test .
+#   docker run --rm -v "$PWD/tests:/tests:ro" trace-lens:compiled-test
+# La imagen final lleva solo los .so del paquete y las dependencias; ni .py, ni tests, ni .git.
+
+FROM python:3.12-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+  && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY pyproject.toml ./
+COPY src ./src
+COPY docker/compile.py /compile.py
+RUN pip install --no-cache-dir --prefix=/install . \
+  && pip install --no-cache-dir "cython>=3.0,<4" "setuptools>=68"
+WORKDIR /install/lib/python3.12/site-packages
+# Sin información de depuración: la imagen pesa menos y el binario da menos pistas.
+ENV CFLAGS="-O2 -g0"
+RUN python /compile.py trace_lens \
+  && find trace_lens -name "*.so" -exec strip --strip-unneeded {} + \
+  && rm -rf trace_lens-*.dist-info/RECORD
+
+FROM python:3.12-slim AS runtime
+RUN useradd --uid 1000 --create-home app && mkdir -p /data && chown app:app /data
+COPY --from=build /install /usr/local
+WORKDIR /app
+USER app
+ENV TRACE_LENS_DB=/data/trace-lens.db TRACE_LENS_PORT=7500 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+EXPOSE 7500
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7500/health', timeout=4)" || exit 1
+CMD ["trace-lens"]
+
+# Los tests de siempre contra el paquete compilado (los tests se montan, no van en la imagen).
+FROM runtime AS test
+USER root
+RUN pip install --no-cache-dir "pytest>=8" "httpx>=0.27"
+USER app
+WORKDIR /tests
+CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "pythonpath=", "/tests"]
+
+FROM runtime AS final
