@@ -116,6 +116,8 @@ def compact_event(e: dict[str, Any]) -> dict[str, Any]:
         "keysExamined": e.get("keysExamined"),
         "nreturned": e.get("nreturned"),
         "ip": e.get("ip"),
+        # ip:puerto de origen: detrás del NAT de la VPN es lo que dice quién era (vpn-lens).
+        "remote": e.get("remote"),
         "shape": mask_command(command) if isinstance(command, dict) else None,
     }
 

@@ -36,14 +36,17 @@ ENTITY_MAX_AGE_S = 30 * 24 * 3600
 #: base.colección de Mongo.
 NAMESPACE = r"^[\w-]{1,64}\.[\w.-]{1,120}$"
 SOURCE = r"^[\w-]{1,64}$"
-#: (IP de origen, base.colección, momento) -> qué servicio hizo una consulta lenta de Mongo.
-Originer = Callable[[str, str, float], dict[str, Any]]
+#: (IP de origen, base.colección, momento, puerto o None) -> qué servicio (o qué persona, por la VPN)
+#: hizo una consulta lenta de Mongo.
+Originer = Callable[[str, str, float, int | None], dict[str, Any]]
 #: (ruta de stack-lens, parámetros) -> su respuesta. Solo para la pantalla de Clusters (ver /clusters).
 StackGet = Callable[[str, dict[str, Any]], Any]
 #: Nombre de cluster ECS (lo mismo que valida stack-lens).
 CLUSTER_NAME = r"^[A-Za-z0-9_-]{1,255}$"
-#: "ip|base.colección|epoch" de una consulta del log lento.
-ORIGIN_KEY = r"^\d{1,3}(?:\.\d{1,3}){3}\|[\w-]{1,64}\.[\w.-]{1,120}\|\d{9,11}$"
+#: "ip[:puerto]|base.colección|epoch" de una consulta del log lento.
+ORIGIN_KEY = r"^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\|[\w-]{1,64}\.[\w.-]{1,120}\|\d{9,11}$"
+#: Una lista de Mongo lento trae hasta 50 consultas.
+MAX_ORIGIN_KEYS = 60
 
 
 class MongoSpan(BaseModel):
@@ -331,9 +334,17 @@ def create_app(
         return _stack("/ecs/clusters")
 
     @app.get("/clusters/{cluster}/nodes")
-    def cluster_nodes(cluster: Annotated[str, Path(pattern=CLUSTER_NAME)]) -> Any:
-        """Nodos del cluster con uso real, tareas y avisos (stack-lens /ecs/clusters/{cluster}/nodes)."""
-        return _stack(f"/ecs/clusters/{cluster}/nodes")
+    def cluster_nodes(cluster: Annotated[str, Path(pattern=CLUSTER_NAME)], fresh: bool = False) -> Any:
+        """Nodos del cluster con uso real, servicios y avisos (stack-lens /ecs/clusters/{cluster}/nodes)."""
+        return _stack(f"/ecs/clusters/{cluster}/nodes", {"fresh": "true"} if fresh else {})
+
+    @app.get("/clusters/{cluster}/nodes/{instance_id}")
+    def cluster_node(
+        cluster: Annotated[str, Path(pattern=CLUSTER_NAME)],
+        instance_id: Annotated[str, Path(pattern=r"^i-[0-9a-f]{8,17}$")],
+    ) -> Any:
+        """Un nodo con sus tareas (stack-lens /ecs/clusters/{cluster}/nodes/{instance_id})."""
+        return _stack(f"/ecs/clusters/{cluster}/nodes/{instance_id}")
 
     @app.get("/clusters/{cluster}/overview")
     def cluster_overview(cluster: Annotated[str, Path(pattern=CLUSTER_NAME)]) -> Any:
@@ -351,20 +362,22 @@ def create_app(
 
     @app.get("/mongo/origins")
     def mongo_origins(
-        key: Annotated[list[str], Query(min_length=1, max_length=30)],
+        key: Annotated[list[str], Query(min_length=1, max_length=MAX_ORIGIN_KEYS)],
     ) -> dict[str, Any]:
-        """Qué servicio hizo cada consulta lenta (``key`` = ``ip|base.colección|epoch``): los servicios ECS que
-        tenían tareas en esa IP en ese momento, desempatados con los que llaman a esa colección según las trazas."""
+        """Qué servicio hizo cada consulta lenta (``key`` = ``ip[:puerto]|base.colección|epoch``): los servicios
+        ECS que tenían tareas en esa IP en ese momento, desempatados con los que llaman a esa colección según
+        las trazas. Por la VPN, con el puerto, la persona (vpn-lens)."""
         if any(not re.fullmatch(ORIGIN_KEY, k) for k in key):
-            raise HTTPException(422, "key inválida: ip|base.colección|epoch")
+            raise HTTPException(422, "key inválida: ip[:puerto]|base.colección|epoch")
         if originer is None:
             raise HTTPException(503, "stack-lens o Tempo no están configurados")
         resolve = originer
 
         def one(k: str) -> dict[str, Any]:
-            ip, ns, at = k.split("|")
+            addr, ns, at = k.split("|")
+            ip, _, port = addr.partition(":")
             try:
-                return {"key": k, **resolve(ip, ns, float(at))}
+                return {"key": k, **resolve(ip, ns, float(at), int(port) if port else None)}
             except (OSError, ValueError) as exc:
                 return {"key": k, "service": None, "candidates": [], "error": type(exc).__name__}
 

@@ -105,12 +105,14 @@ class OriginResolver:
         ecs_name: Callable[[str], str],
         cache: Any,
         vpn_ips: frozenset[str] = frozenset(),
+        vpn_user: Callable[[str, float], dict[str, Any] | None] | None = None,
     ) -> None:
         self._ip_body = ip_body
         self._tempo = tempo
         self._ecs_name = ecs_name
         self._cache = cache
         self._vpn_ips = vpn_ips
+        self._vpn_user = vpn_user
 
     def _callers(self, ns: str, at: float) -> list[str]:
         def load() -> list[str]:
@@ -120,10 +122,22 @@ class OriginResolver:
         # Por hora: los que llaman a una colección no cambian de un minuto a otro.
         return list(self._cache.get(f"origin:callers:{ns}:{int(at // 3600)}", load))
 
-    def origin(self, ip: str, ns: str, at: float) -> dict[str, Any]:
+    def _who_on_vpn(self, ip: str, port: int | None, at: float) -> dict[str, Any]:
+        """La persona detrás de ip:puerto del NAT de la VPN en ese momento (vpn-lens), si se sabe."""
+        if port is None or self._vpn_user is None:
+            return {}
+        remote = f"{ip}:{port}"
+        try:
+            found = self._cache.get(f"origin:vpn:{remote}:{int(at)}", lambda: self._vpn_user(remote, at))
+        except OSError as exc:
+            log.warning("vpn-lens no respondió para %s: %s", remote, exc)
+            return {}
+        return {"user": found.get("cn"), "vpn_ip": found.get("vip")} if found else {}
+
+    def origin(self, ip: str, ns: str, at: float, port: int | None = None) -> dict[str, Any]:
         base = {"ip": ip, "ns": ns, "at": at}
         if ip in self._vpn_ips:
-            return {**base, "service": None, "candidates": [], "how": "vpn"}
+            return {**base, "service": None, "candidates": [], "how": "vpn", **self._who_on_vpn(ip, port, at)}
         if ip.startswith("127."):
             return {**base, "service": None, "candidates": [], "how": "local"}
         body = self._cache.get(f"origin:ip:{ip}", lambda: self._ip_body(ip))

@@ -35,7 +35,7 @@ docker run -d --name trace-lens \
   -e STACK_LENS_URL=http://stack-lens:7200 \
   -e INFRA_PROMETHEUS_URL="$INFRA_PROMETHEUS_URL" \
   -e MONGO_ANALYZER_URL="$MONGO_ANALYZER_URL" \
-  -e MONGO_SOURCE_OVERRIDES="$MONGO_SOURCE_OVERRIDES" \
+  -e MONGO_SOURCE_OVERRIDES="$MONGO_SOURCE_OVERRIDES"   -e VPN_LENS_URL="${VPN_LENS_URL:-http://vpn-lens:7400}" \
   "${env_file[@]}" \
   monitoring-agent/trace-lens:local
 docker network connect monitoring-agent trace-lens

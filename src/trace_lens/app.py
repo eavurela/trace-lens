@@ -205,7 +205,16 @@ def _originer(settings: Settings, runner: Runner) -> Callable[[str, str, float],
         return get_json(f"{settings.stack_lens_url}/ip/{ip}", timeout=30)
 
     vpn = frozenset(ip.strip() for ip in settings.vpn_nat_ips.split(",") if ip.strip())
-    return OriginResolver(ip_body, runner.tempo, runner.ecs_names, TtlCache(ttl=600), vpn).origin
+
+    def vpn_user(remote: str, at: float) -> dict[str, Any] | None:
+        """Quién tenía ese ip:puerto del NAT de la VPN en ese momento (vpn-lens /attribute)."""
+        if not settings.vpn_lens_url:
+            return None
+        body = get_json(f"{settings.vpn_lens_url}/attribute", {"remote": remote, "at": int(at)}, timeout=30)
+        matches = body.get("matches") or []
+        return matches[0] if matches else None
+
+    return OriginResolver(ip_body, runner.tempo, runner.ecs_names, TtlCache(ttl=600), vpn, vpn_user).origin
 
 
 def _stack_get(settings: Settings) -> Callable[[str, dict[str, Any]], Any] | None:

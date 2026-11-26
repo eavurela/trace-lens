@@ -127,3 +127,19 @@ def test_sin_servicios_ecs_se_nombra_la_instancia_y_127_es_la_misma_maquina():
     got = resolver.origin("10.0.57.132", "lp_db.lps", AT)
     assert (got["how"], got["instance"]) == ("instancia", "pentaho-reportes")
     assert resolver.origin("127.0.0.1", "lp_db.lps", AT)["how"] == "local"
+
+
+def test_por_la_vpn_dice_quien_era_con_el_puerto():
+    asked = []
+
+    def vpn_user(remote, at):
+        asked.append((remote, at))
+        return {"cn": "cecilia_acevedo_redtecnologica_org", "vip": "10.8.0.36"}
+
+    vpn = frozenset({"10.0.11.95"})
+    resolver = OriginResolver(lambda ip: IP_BODY, _Tempo(), _ecs, TtlCache(ttl=300), vpn, vpn_user)
+    got = resolver.origin("10.0.11.95", "lp_db.lps", AT, 48406)
+    assert (got["how"], got["user"], got["vpn_ip"]) == ("vpn", "cecilia_acevedo_redtecnologica_org", "10.8.0.36")
+    assert asked == [("10.0.11.95:48406", AT)]
+    # Sin puerto no hay a quién preguntar: queda como VPN a secas.
+    assert "user" not in resolver.origin("10.0.11.95", "lp_db.lps", AT)

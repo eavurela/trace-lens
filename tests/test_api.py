@@ -165,7 +165,7 @@ def test_mongo_valida_coleccion_fuente_y_spans():
 
 
 def test_mongo_origins_valida_la_clave_y_no_tumba_por_una_que_falla():
-    def originer(ip, db, at):
+    def originer(ip, db, at, port=None):
         if ip == "10.0.0.2":
             raise OSError("stack-lens")
         return {"service": "ms-learningproposal", "candidates": ["ms-learningproposal"], "how": "unico"}
@@ -204,3 +204,16 @@ def test_clusters_pasa_a_stack_lens_solo_lo_permitido():
     assert client.get("/clusters/nada/nodes").status_code == 404
     assert client.get("/clusters/prod%20x/nodes").status_code == 422
     assert TestClient(create_app(Store(":memory:"))).get("/clusters").status_code == 503
+
+
+def test_mongo_origins_acepta_el_puerto_de_la_vpn():
+    seen = []
+
+    def originer(ip, ns, at, port=None):
+        seen.append((ip, port))
+        return {"service": None, "candidates": [], "how": "vpn", "user": "ana"}
+
+    client = TestClient(create_app(Store(":memory:"), originer=originer))
+    ok = client.get("/mongo/origins", params={"key": "10.0.11.95:48406|lp_db.lps|1795700000"})
+    assert ok.status_code == 200 and ok.json()["origins"][0]["user"] == "ana"
+    assert seen == [("10.0.11.95", 48406)]
