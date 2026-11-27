@@ -14,6 +14,11 @@ MONGO_ANALYZER_URL="${MONGO_ANALYZER_URL:-http://mongo-analyzer.internal-utn.org
 MONGO_SOURCE_OVERRIDES="${MONGO_SOURCE_OVERRIDES:-ms-payments=payments_db,mongo1-rs-prod=replicaset,mongo2-rs-prod=replicaset}"
 TEMPO_URL="${TEMPO_URL:-http://tempo.internal-utn.org}"
 SECRETS="${SECRETS:-$HOME/monitoring_agent/poc/trace-lens.env}"
+# El análisis (hallazgos cada 2 min y anatomía cada 15) lo hace la copia de producción (CloudPanel). Esta
+# solo responde consultas del agente: dos copias analizando duplican la carga sobre Prometheus.
+# Para volver a analizar acá: POLL_SECONDS=120 ANATOMY_SECONDS=900 scripts/deploy.sh
+POLL_SECONDS="${POLL_SECONDS:-0}"
+ANATOMY_SECONDS="${ANATOMY_SECONDS:-0}"
 
 # Prometheus y Tempo se alcanzan por la VPN (tun0, MTU 1300): red vpn-mtu como salida por defecto
 # (con MTU 1500 las respuestas grandes se cuelgan). monitoring-agent es para stack-lens.
@@ -37,6 +42,8 @@ docker run -d --name trace-lens \
   -e MONGO_ANALYZER_URL="$MONGO_ANALYZER_URL" \
   -e MONGO_SOURCE_OVERRIDES="$MONGO_SOURCE_OVERRIDES" \
   -e VPN_LENS_URL="${VPN_LENS_URL:-http://vpn-lens:7400}" \
+  -e POLL_SECONDS="$POLL_SECONDS" \
+  -e ANATOMY_SECONDS="$ANATOMY_SECONDS" \
   "${env_file[@]}" \
   monitoring-agent/trace-lens:local
 docker network connect monitoring-agent trace-lens

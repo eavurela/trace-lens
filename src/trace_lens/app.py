@@ -35,6 +35,15 @@ log = logging.getLogger("trace_lens")
 DAY = 86400
 
 
+def background_jobs(settings: Settings) -> list[str]:
+    """Lo que corre en segundo plano. El detector (cada POLL_SECONDS; 0 = apagado) y la anatomía (cada
+    ANATOMY_SECONDS; 0 = apagada), que necesita al detector. Con los dos apagados trace-lens solo responde
+    consultas (otra copia hace el trabajo y no se carga dos veces a Prometheus y Tempo)."""
+    if settings.poll_seconds <= 0:
+        return []
+    return ["detector", "anatomy"] if settings.anatomy_seconds > 0 else ["detector"]
+
+
 class Runner:
     def __init__(self, store: Store, settings: Settings) -> None:
         self._store = store
@@ -90,8 +99,12 @@ class Runner:
         return deploy_impact(self.prom.query, self.tempo, service, deploy.at if deploy else at, deploy, minutes)
 
     def start(self) -> None:
-        threading.Thread(target=self._loop, name="detector", daemon=True).start()
-        if self._s.anatomy_seconds > 0:
+        jobs = background_jobs(self._s)
+        if "detector" in jobs:
+            threading.Thread(target=self._loop, name="detector", daemon=True).start()
+        else:
+            log.info("detector apagado (POLL_SECONDS=0): solo se sirven consultas")
+        if "anatomy" in jobs:
             threading.Thread(target=self._anatomy_loop, name="anatomy", daemon=True).start()
 
     def _anatomy_loop(self) -> None:
