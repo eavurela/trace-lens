@@ -48,6 +48,14 @@ class Tempo(Protocol):
 DeploySource = Callable[[str, float, float], list[Deploy]]
 
 
+class BaselineSource(Protocol):
+    """La base de 24 h ya calculada (ver `baseline.py`)."""
+
+    def refresh(self, now: float, window_seconds: int) -> int: ...
+    def hours(self, now: float, window_seconds: int) -> int: ...
+    def results(self, now: float, window_seconds: int) -> dict[str, list[dict[str, Any]]]: ...
+
+
 def label(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
@@ -197,8 +205,11 @@ class Engine:
         deploys: DeploySource,
         settings: Settings,
         now: Callable[[], float] = time.time,
+        baseline: BaselineSource | None = None,
     ) -> None:
         self._store = store
+        #: Con base calculada no se le piden 24 h a Prometheus en cada corrida.
+        self._baseline = baseline
         self._prom = prom
         self._tempo = tempo
         self._deploys = deploys
@@ -208,8 +219,16 @@ class Engine:
 
     def run_once(self) -> dict[str, int]:
         now = self._now()
-        queries = stats_queries(self._s.window_seconds)
+        window = self._s.window_seconds
+        queries = stats_queries(window)
+        base_hours = None
+        if self._baseline is not None:
+            self._baseline.refresh(now, window)
+            base_hours = self._baseline.hours(now, window)
+            queries = {k: q for k, q in queries.items() if not k.startswith("base_")}
         results = {name: self._prom.query(q) for name, q in queries.items()}
+        if self._baseline is not None:
+            results.update(self._baseline.results(now, window))
         codes = collect_codes(results.get("codes") or [])
         stats = collect_stats(results)
         #: Lo último que se leyó de Prometheus: lo usan la anatomía y el brief sin volver a consultar.
@@ -224,11 +243,14 @@ class Engine:
             seen.add(f.key)
             self._save(f, now)
         resolved = self._store.resolve_stale(seen, now, self._s.resolve_after_seconds)
-        return {
+        out = {
             "findings": len(findings),
             "resolved": resolved,
             "active": self._store.counts().get("active", 0),
         }
+        if base_hours is not None:
+            out["base_hours"] = base_hours
+        return out
 
     # --- explicar ---------------------------------------------------------------------------------
 

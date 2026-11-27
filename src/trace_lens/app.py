@@ -14,6 +14,7 @@ import uvicorn
 from trace_lens.accumulation import cluster_accumulation
 from trace_lens.anatomy_job import AnatomyJob
 from trace_lens.anatomy_store import AnatomyStore
+from trace_lens.baseline import Baseline
 from trace_lens.api import create_app
 from trace_lens.brief import BriefService
 from trace_lens.callers import find_callers
@@ -54,7 +55,9 @@ class Runner:
             settings.lazy_url, settings.lazy_token, settings.stack_lens_url, ecs_name=self.ecs_names
         )
         self.prom = PromClient(settings.prometheus_url)
-        self._engine = Engine(store, self.prom, self.tempo, self.deploys, settings)
+        self._engine = Engine(
+            store, self.prom, self.tempo, self.deploys, settings, baseline=Baseline(settings.db_path, self.prom.query)
+        )
         self._state: dict[str, Any] = {"last_run": None, "last_error": None, "last_stats": None}
         self._last_prune = 0.0
         self.anatomy_store = AnatomyStore(settings.db_path)
