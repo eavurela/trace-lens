@@ -207,7 +207,7 @@ def test_sin_span_pedido_va_a_donde_nace_el_error():
 def test_senales_del_caso():
     kinds = {s["kind"]: s["text"] for s in signals(build_chain(parse_spans(BODY), f"{7:016x}"))}
     assert "nace en la llamada de ms-learningproposal a back-nodeapi" in kinds["propagacion"]
-    assert "no llegó a la aplicación" in kinds["no_llego"]
+    assert "no se llegó a procesar" in kinds["no_llego"] and "no que falten destinos sanos" in kinds["no_llego"]
     assert "HTML" in kinds["patron"] and "Promise.allSettled" in kinds["promise_all"]
     assert "falla_llamado" not in kinds, "los de arriba solo propagan"
 

@@ -422,6 +422,16 @@ KNOWN_ERRORS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+#: Qué quiere decir cada código cuando lo devuelve el balanceador sin que la aplicación procese el pedido.
+UNREACHED_MEANING = {
+    502: "Un 502 sin respuesta es que el destino cortó la conexión o respondió algo inválido (no que falten "
+    "destinos sanos, que es 503): suele ser una tarea saturada, reiniciándose o que cierra la conexión antes que "
+    "el balanceador. Conviene ver a qué tarea fue (logs del ALB) y si las demás de {callee} fallan igual.",
+    503: "Un 503 del balanceador es que {callee} no tenía destinos sanos en ese momento (caído o en un deploy).",
+    504: "Un 504 es que {callee} no respondió dentro del tiempo del balanceador.",
+}
+
+
 def signals(chain: dict[str, Any]) -> list[dict[str, str]]:
     """Lo que la traza sola ya dice. Cada señal: `kind` y `text`."""
     if not chain.get("found"):
@@ -448,12 +458,12 @@ def signals(chain: dict[str, Any]) -> list[dict[str, str]]:
         code = call.get("status_code") or 0
         if call["error"] and failing and call is not failing[-1] and call["reached"]:
             continue
-        if call["error"] and not call["reached"] and code in (502, 503, 504):
+        if call["error"] and not call["reached"] and code in UNREACHED_MEANING:
             add(
                 "no_llego",
-                f"El pedido de {call['caller']} a {call['callee']} ({call['method']} {call['target']}) no llegó a la "
-                f"aplicación: no hay span de {call['callee']} y respondió {code} el balanceador ({call['callee']} "
-                "caído, reiniciando o sin destinos sanos en ese momento).",
+                f"El pedido de {call['caller']} a {call['callee']} ({call['method']} {call['target']}) no se llegó a "
+                f"procesar: no hay span de {call['callee']} y el {code} lo devolvió el balanceador. "
+                f"{UNREACHED_MEANING[code].format(callee=call['callee'])}",
             )
         elif call["error"] and code >= 500 and call["reached"]:
             add(
