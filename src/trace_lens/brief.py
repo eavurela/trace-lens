@@ -177,6 +177,7 @@ class BriefService:
                     "span_kind": i["span_kind"],
                     "endpoint": i["endpoint"],
                     "severity": i["severity"],
+                    "importance": i.get("importance", "menor"),
                     "started_at": i["started_at"],
                     "summary": i["summary"],
                 }

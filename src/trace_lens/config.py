@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 
 from trace_lens.detect import Thresholds
+from trace_lens.importance import Rules
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,8 @@ class Settings:
     anatomy_sample: int = 8
     anatomy_retention_days: int = 7
     thresholds: Thresholds = Thresholds()
+    #: Qué hallazgo es importante (arriba en el front) y cuál menor (ver importance.py).
+    importance: Rules = Rules()
 
 
 def settings_from_env() -> Settings:

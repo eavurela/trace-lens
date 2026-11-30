@@ -135,10 +135,12 @@ def create_app(
         service: Service = None,
         hours: Annotated[int, Query(ge=1, le=24 * 30)] = 24,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        importance: Literal["importante", "menor", "all"] = "all",
     ) -> dict[str, Any]:
+        """Hallazgos, los importantes primero. `counts`: abiertos por importancia, en total y por servicio."""
         since = time.time() - hours * 3600
-        items = store.insights(state=state, service=service, since=since, limit=limit)
-        return {"total": len(items), "insights": items}
+        items = store.insights(state=state, service=service, since=since, limit=limit, importance=importance)
+        return {"total": len(items), "insights": items, "counts": store.importance_counts()}
 
     @app.get("/examine")
     def examine(

@@ -42,7 +42,13 @@ MIGRATIONS = {
     "codes": "ALTER TABLE insights ADD COLUMN codes TEXT NOT NULL DEFAULT '{}'",
     "focus": "ALTER TABLE insights ADD COLUMN focus TEXT NOT NULL DEFAULT '[]'",
     "deploy_change": "ALTER TABLE insights ADD COLUMN deploy_change TEXT NOT NULL DEFAULT ''",
+    "importance": "ALTER TABLE insights ADD COLUMN importance TEXT NOT NULL DEFAULT 'menor'",
+    "importance_reason": "ALTER TABLE insights ADD COLUMN importance_reason TEXT NOT NULL DEFAULT ''",
+    "streak": "ALTER TABLE insights ADD COLUMN streak INTEGER NOT NULL DEFAULT 0",
+    "calls": "ALTER TABLE insights ADD COLUMN calls REAL NOT NULL DEFAULT 0",
+    "affected": "ALTER TABLE insights ADD COLUMN affected REAL NOT NULL DEFAULT 0",
 }
+IMPORTANCE = ("importante", "menor")
 
 
 class Store:
@@ -97,9 +103,17 @@ class Store:
         return len(stale)
 
     def insights(
-        self, state: str = "active", service: str | None = None, since: float | None = None, limit: int = 100
+        self,
+        state: str = "active",
+        service: str | None = None,
+        since: float | None = None,
+        limit: int = 100,
+        importance: str | None = None,
     ) -> list[dict[str, Any]]:
         where, params = [], []
+        if importance in IMPORTANCE:
+            where.append("importance=?")
+            params.append(importance)
         if state != "all":
             where.append("state=?")
             params.append(state)
@@ -113,12 +127,26 @@ class Store:
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += (
-            " ORDER BY state='active' DESC, CASE severity WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END,"
+            " ORDER BY state='active' DESC, importance='importante' DESC, CASE severity WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END,"
             " detected_at DESC LIMIT ?"
         )
         with self._lock:
             rows = self._conn.execute(sql, (*params, limit)).fetchall()
         return [_row(r) for r in rows]
+
+    def importance_counts(self) -> dict[str, Any]:
+        """Abiertos por importancia, en total y por servicio (para el número de cada fila del front)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT service, importance, COUNT(*) n FROM insights WHERE state='active' GROUP BY service, importance"
+            ).fetchall()
+        total = {k: 0 for k in IMPORTANCE}
+        by_service: dict[str, dict[str, int]] = {}
+        for r in rows:
+            imp = r["importance"] if r["importance"] in IMPORTANCE else "menor"
+            total[imp] += r["n"]
+            by_service.setdefault(r["service"], {k: 0 for k in IMPORTANCE})[imp] += r["n"]
+        return {**total, "by_service": by_service}
 
     def counts(self) -> dict[str, int]:
         with self._lock:

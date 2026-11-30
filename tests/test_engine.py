@@ -3,6 +3,7 @@ import base64
 from trace_lens.config import Settings
 from trace_lens.engine import Engine, stats_queries
 from trace_lens.explain import Deploy
+from trace_lens.importance import Rules
 from trace_lens.store import Store
 
 NOW = 1_794_500_000.0
@@ -113,8 +114,13 @@ def deploys(service, since, until):
     return [Deploy(at=NOW - 900, source="lazy", service=service, detail="commit abc123")]
 
 
-def engine(store, prom, tempo, now):
-    return Engine(store, prom, tempo, deploys, Settings(prometheus_url="x", tempo_url="y"), now=lambda: now)
+#: Todo hallazgo es importante desde la primera corrida: estos tests miran cómo se explica uno.
+EVERYTHING = Rules(streak=1, real_traffic=0, auth_codes=("401", "403", "404"), auth_ratio=0)
+
+
+def engine(store, prom, tempo, now, rules=EVERYTHING):
+    settings = Settings(prometheus_url="x", tempo_url="y", importance=rules)
+    return Engine(store, prom, tempo, deploys, settings, now=lambda: now)
 
 
 def test_a_new_problem_becomes_an_explained_insight():
@@ -198,3 +204,26 @@ def test_error_insights_also_say_where_the_failures_concentrate():
     engine(store, FakeProm(failing=True), FakeTempo(), NOW).run_once()
     [ins] = store.insights(state="active")
     assert "Se concentra en tenant=acme" in ins["summary"]
+
+
+def test_lo_menor_se_guarda_sin_explicar_y_pasa_a_importante_tras_tres_corridas():
+    store = Store(":memory:")
+    tempo = FakeTempo()
+    for i in range(2):
+        engine(store, FakeProm(failing=True), tempo, NOW + i * 120, Rules()).run_once()
+    [first] = store.insights()
+    assert first["importance"] == "menor" and first["streak"] == 2
+    assert first["causes"] == [] and tempo.searches == 0, "lo menor no le pega a Tempo"
+    assert first["calls"] == 200 and first["affected"] == 40
+    engine(store, FakeProm(failing=True), tempo, NOW + 240, Rules()).run_once()
+    [it] = store.insights()
+    assert it["importance"] == "importante" and it["importance_reason"] == "20 % de error, 40 pedidos fallidos"
+    assert it["causes"] and tempo.searches > 0
+    assert store.importance_counts() == {"importante": 1, "menor": 0, "by_service": {SVC: {"importante": 1, "menor": 0}}}
+
+
+def test_un_404_que_sube_queda_menor():
+    store = Store(":memory:")
+    for i in range(3):
+        engine(store, FakeProm(failing=False, http_4xx=100), FakeTempo(), NOW + i * 120, Rules()).run_once()
+    assert [i["importance"] for i in store.insights()] == ["menor"]

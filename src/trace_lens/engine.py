@@ -18,6 +18,7 @@ from trace_lens.detect import EndpointStats, Finding, change_start, detect
 from trace_lens.examine import calls_from_search, examine, examine_queries
 from trace_lens.explain import Cause, Deploy, group_causes, match_deploy, summarize
 from trace_lens.impact import MIN_AFTER_SECONDS, change_phrase, compare, windows
+from trace_lens.importance import Assessment, assess, busiest, importance, index_stats, next_streak, stats_key
 from trace_lens.store import Store
 from trace_lens.tempo import error_origins, parse_trace
 
@@ -238,10 +239,13 @@ class Engine:
             for f in detect(stats, self._s.thresholds)
         ]
 
+        rules = self._s.importance
+        by_key = index_stats(stats)
+        busy = busiest(stats, rules.top)
         seen: set[str] = set()
         for f in findings:
             seen.add(f.key)
-            self._save(f, now)
+            self._save(f, now, assess(f, by_key.get(stats_key(f.service, f.endpoint, f.span_kind)), busy, rules))
         resolved = self._store.resolve_stale(seen, now, self._s.resolve_after_seconds)
         out = {
             "findings": len(findings),
@@ -254,9 +258,15 @@ class Engine:
 
     # --- explicar ---------------------------------------------------------------------------------
 
-    def _save(self, f: Finding, now: float) -> None:
+    def _save(self, f: Finding, now: float, a: Assessment | None = None) -> None:
+        a = a or Assessment(False, 0.0, 0.0, "")
         prev = self._store.active(f.key)
-        fresh = prev is None or now - (prev.get("explained_at") or 0) >= self._s.reexplain_seconds
+        streak = next_streak(int(prev.get("streak") or 0) if prev else 0, a.candidate)
+        level = importance(streak, self._s.importance)
+        # Causas, inicio y deploy (Tempo y Prometheus) solo para lo importante: lo menor queda contado.
+        fresh = level == "importante" and (
+            prev is None or now - (prev.get("explained_at") or 0) >= self._s.reexplain_seconds
+        )
         if fresh:
             start = self._start(f, now)
             since = start or now - self._s.window_seconds
@@ -265,13 +275,15 @@ class Engine:
             deploy = self._deploy(f, start)
             deploy_change = self._deploy_change(f, deploy, start, now)
             explained_at = now
-        else:
+        elif prev is not None:
             start = prev["started_at"]
             causes = [Cause(**c) for c in prev["causes"]]
             focus = prev.get("focus") or []
             deploy = _stored_deploy(prev["deploy"])
             deploy_change = prev.get("deploy_change") or ""
             explained_at = prev["explained_at"]
+        else:
+            start, causes, focus, deploy, deploy_change, explained_at = None, [], [], None, "", None
 
         self._store.save(
             {
@@ -293,6 +305,11 @@ class Engine:
                 "codes": dict(f.codes),
                 "focus": focus,
                 "deploy_change": deploy_change,
+                "importance": level,
+                "importance_reason": a.reason if a.candidate else "",
+                "streak": streak,
+                "calls": a.calls,
+                "affected": a.affected,
                 "summary": summarize(f, start, causes, deploy, self._s.tz, focus)
                 + (f" Después del deploy: {deploy_change}." if deploy_change else ""),
             }
