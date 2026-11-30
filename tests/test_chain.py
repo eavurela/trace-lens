@@ -1,0 +1,293 @@
+"""La cadena de una falla: el caso real de ms-learningproposal (POST a back-nodeapi que devuelve 502 del
+balanceador, `fetch` que parsea HTML como JSON dentro de un Promise.all), armado a mano sin datos reales."""
+
+import base64
+
+from trace_lens.chain import build_chain, host_service, parse_spans, parse_stack, repo_path, scrub, signals
+from trace_lens.chain_service import ChainService, pattern_signals
+from trace_lens.explain import Deploy
+from trace_lens.store import Store
+
+T0 = 1_796_040_000
+
+STACK = """Error: Unexpected token < in JSON at position 0
+    at fetch (file:///home/node/app/src/util/index.js:69:28)
+    at process.processTicksAndRejections (node:internal/process/task_queues:95:5)
+    at async isSpecificBusinessLogicValid (file:///home/node/app/src/util/index.js:77:22)
+    at async Promise.all (index 10)
+    at async file:///home/node/app/src/helpers/studentAcademicStatus.js:145:34
+    at Object.<anonymous> (/home/node/app/node_modules/express/lib/router.js:10:3)"""
+
+
+def sid(n: int) -> str:
+    return base64.b64encode(bytes.fromhex(f"{n:016x}")).decode()
+
+
+def span(n, parent, name, kind, *, error=False, msg="", attrs=None, events=None, start=0.0, end=1.0):
+    return {
+        "spanId": sid(n),
+        "parentSpanId": sid(parent) if parent else "",
+        "name": name,
+        "kind": f"SPAN_KIND_{kind}",
+        "status": {"code": "STATUS_CODE_ERROR", "message": msg} if error else {},
+        "startTimeUnixNano": str(int((T0 + start) * 1e9)),
+        "endTimeUnixNano": str(int((T0 + end) * 1e9)),
+        "attributes": [{"key": k, "value": {"stringValue": str(v)}} for k, v in (attrs or {}).items()],
+        "events": events or [],
+    }
+
+
+def resource(service, spans):
+    return {
+        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": service}}]},
+        "scopeSpans": [{"spans": spans}],
+    }
+
+
+EXC = {
+    "name": "exception",
+    "attributes": [
+        {"key": "exception.type", "value": {"stringValue": "Error"}},
+        {"key": "exception.message", "value": {"stringValue": "Unexpected token < in JSON at position 0"}},
+        {"key": "exception.stacktrace", "value": {"stringValue": STACK}},
+    ],
+}
+
+BODY = {
+    "trace": {
+        "resourceSpans": [
+            resource(
+                "front-julia",
+                [
+                    span(1, None, "GET /", "SERVER", attrs={"http.response.status_code": 200}),
+                    span(
+                        2,
+                        1,
+                        "GET",
+                        "CLIENT",
+                        error=True,
+                        attrs={
+                            "http.request.method": "GET",
+                            "http.response.status_code": 502,
+                            "url.full": "http://back-nodeapi.prod.internal-utn.org/api/x/1?token=abc&page=2",
+                        },
+                    ),
+                ],
+            ),
+            resource(
+                "back-nodeapi",
+                [
+                    span(
+                        3,
+                        2,
+                        "GET /api/:entity/:id",
+                        "SERVER",
+                        error=True,
+                        attrs={
+                            "http.request.method": "GET",
+                            "http.route": "/api/:entity/:id",
+                            "http.response.status_code": 502,
+                        },
+                    ),
+                    span(
+                        4,
+                        3,
+                        "GET",
+                        "CLIENT",
+                        error=True,
+                        attrs={
+                            "http.request.method": "GET",
+                            "http.response.status_code": 502,
+                            "server.address": "ms-learningproposal.prod.internal-utn.org",
+                            "url.full": "http://ms-learningproposal.prod.internal-utn.org/api/lpe/1/programs",
+                        },
+                    ),
+                ],
+            ),
+            resource(
+                "ms-learningproposal",
+                [
+                    span(
+                        5,
+                        4,
+                        "GET /api/lpe/:id/programs",
+                        "SERVER",
+                        error=True,
+                        attrs={
+                            "http.request.method": "GET",
+                            "http.route": "/api/lpe/:id/programs",
+                            "http.response.status_code": 502,
+                        },
+                    ),
+                    span(
+                        6,
+                        5,
+                        "request handler - /api/lpe/:id/programs",
+                        "INTERNAL",
+                        error=True,
+                        msg="Unexpected token < in JSON at position 0",
+                        events=[EXC],
+                    ),
+                    span(
+                        7,
+                        6,
+                        "POST",
+                        "CLIENT",
+                        error=True,
+                        attrs={
+                            "http.request.method": "POST",
+                            "http.response.status_code": 502,
+                            "server.address": "back-nodeapi.prod.internal-utn.org",
+                            "url.full": "http://back-nodeapi.prod.internal-utn.org/api/business-logic/validateSpecificLogic",
+                        },
+                        start=0.5,
+                        end=0.55,
+                    ),
+                    span(
+                        8,
+                        6,
+                        "mongodb.find",
+                        "CLIENT",
+                        attrs={
+                            "db.system.name": "mongodb",
+                            "db.operation.name": "find",
+                            "db.collection.name": "subjects",
+                            "db.query.text": '{"email": "ana@example.com"}',
+                        },
+                    ),
+                ],
+            ),
+        ]
+    }
+}
+
+
+def test_stack_solo_codigo_propio_y_promise_all():
+    frames, notes = parse_stack(STACK)
+    assert [(f.path, f.line, f.function) for f in frames] == [
+        ("src/util/index.js", 69, "fetch"),
+        ("src/util/index.js", 77, "isSpecificBusinessLogicValid"),
+        ("src/helpers/studentAcademicStatus.js", 145, ""),
+    ]
+    assert notes == ("Promise.all",)
+    py, _ = parse_stack('  File "/app/src/api/routes.py", line 12, in handler')
+    assert py[0].path == "src/api/routes.py" and py[0].line == 12
+    go, _ = parse_stack("\t/app/handler/authentication.go:64 +0x1d")
+    assert go[0].path == "handler/authentication.go"
+    assert repo_path("node:internal/x") is None and repo_path("/usr/lib/node/x.js") is None
+
+
+def test_hosts_y_datos_sensibles():
+    assert host_service("back-nodeapi.prod.internal-utn.org") == "back-nodeapi"
+    assert host_service("10.0.1.2") == "10.0.1.2"
+    assert "ana@" not in scrub("usuario ana@example.com") and "•••" in scrub("Bearer abcdefghijklmnop")
+
+
+def test_camino_desde_el_span_elegido_y_donde_nace():
+    ch = build_chain(parse_spans(BODY), f"{7:016x}")
+    assert ch["services"] == ["front-julia", "back-nodeapi", "ms-learningproposal"]
+    assert [s["span_id"][-1] for s in ch["steps"]] == ["1", "2", "3", "4", "5", "6", "7"]
+    assert ch["origin_span"] == f"{6:016x}", "donde explota el código (tiene la excepción)"
+    last = ch["calls"][-1]
+    assert (last["caller"], last["callee"], last["reached"], last["status_code"]) == (
+        "ms-learningproposal",
+        "back-nodeapi",
+        False,
+        502,
+    )
+    assert ch["calls"][0]["target"] == "/api/x/1?token=•••&page=2"
+
+
+def test_sin_span_pedido_va_a_donde_nace_el_error():
+    ch = build_chain(parse_spans(BODY))
+    # Nace en la llamada que falló (sin error debajo); el código explota en su padre, que tiene la excepción.
+    assert ch["target_span"] == f"{7:016x}" and ch["origin_span"] == f"{6:016x}"
+
+
+def test_senales_del_caso():
+    kinds = {s["kind"]: s["text"] for s in signals(build_chain(parse_spans(BODY), f"{7:016x}"))}
+    assert "nace en la llamada de ms-learningproposal a back-nodeapi" in kinds["propagacion"]
+    assert "no llegó a la aplicación" in kinds["no_llego"]
+    assert "HTML" in kinds["patron"] and "Promise.allSettled" in kinds["promise_all"]
+    assert "falla_llamado" not in kinds, "los de arriba solo propagan"
+
+
+def test_senales_de_patron():
+    base = {"caller": "a", "callee": "b", "window": "15m", "callers": []}
+    assert pattern_signals({**base, "calls": 200, "failed": 199, "failed_pct": 99.5})[0]["kind"] == "contrato"
+    assert pattern_signals({**base, "calls": 200, "failed": 4, "failed_pct": 2.0})[0]["kind"] == "puntual"
+    solo = pattern_signals(
+        {
+            **base,
+            "calls": 200,
+            "failed_pct": 80.0,
+            "callers": [
+                {"caller": "a", "calls": 200, "failed_pct": 80.0},
+                {"caller": "c", "calls": 500, "failed_pct": 0.1},
+            ],
+        }
+    )
+    assert [s["kind"] for s in solo] == ["solo_este_llamador"]
+    todos = pattern_signals(
+        {**base, "calls": 200, "failed_pct": 80.0, "callers": [{"caller": "c", "calls": 500, "failed_pct": 90.0}]}
+    )
+    assert [s["kind"] for s in todos] == ["todos_los_llamadores"]
+    assert pattern_signals({**base, "calls": 5, "failed_pct": 100.0}) == []
+
+
+def test_servicio_suma_patron_deploy_y_codigo():
+    asked = []
+
+    def prom(query, time=None):
+        asked.append(query)
+        if "http_status_code" in query:
+            return [{"metric": {}, "value": [0, "37"]}]
+        return [{"metric": {}, "value": [0, "400"]}]
+
+    def deploys(service, since, until):
+        if service == "back-nodeapi":
+            return [
+                Deploy(at=T0 - 300, source="lazy", service=service, detail="rollout", commit="abc1234def", kind="code")
+            ]
+        return []
+
+    code_calls = []
+
+    def code(path, params):
+        code_calls.append((path, params))
+        return {"path": params.get("path"), "lines": ["x"], "commit": {"sha": "f" * 40, "found": True}}
+
+    svc = ChainService(lambda t: BODY, prom, deploys, Store(":memory:"), code)
+    ch = svc.chain("ab" * 16, f"{7:016x}")
+    kinds = [s["kind"] for s in ch["signals"]]
+    assert "no_llego_cuantos" in kinds and "deploy_reciente" in kinds
+    assert ch["patterns"][0]["same_code"] == 37 and len(ch["patterns"]) == 1
+    assert ch["deploys"]["back-nodeapi"]["minutes_before"] == 5
+    frames = [p for w, p in code_calls if w == "source"]
+    assert frames[0]["service"] == "ms-learningproposal" and frames[0]["line"] == 69
+    assert any(w == "handler" for w, _ in code_calls)
+    assert ch["gaps"] == []
+
+
+def test_si_una_fuente_falla_la_cadena_sale_igual():
+    def broken(*a, **k):
+        raise OSError("caída")
+
+    ch = ChainService(lambda t: BODY, broken, broken, Store(":memory:"), broken).chain("ab" * 16, None)
+    assert ch["found"] and ch["steps"] and any("patrón" in g for g in ch["gaps"])
+
+
+def test_endpoint_http():
+    from fastapi.testclient import TestClient
+
+    from trace_lens.api import create_app
+
+    class Fake:
+        def chain(self, trace_id, span_id, with_code):
+            return {"found": True, "trace_id": trace_id, "span": span_id, "code": with_code}
+
+    client = TestClient(create_app(Store(":memory:"), chainer=Fake()))
+    body = client.get(f"/traces/{'AB' * 16}/chain", params={"span": "00000000000000aa", "code": "false"}).json()
+    assert body == {"found": True, "trace_id": "ab" * 16, "span": "00000000000000aa", "code": False}
+    assert client.get("/traces/no-hex/chain").status_code == 422
+    assert TestClient(create_app(Store(":memory:"))).get(f"/traces/{'a' * 32}/chain").status_code == 503

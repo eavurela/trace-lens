@@ -197,7 +197,8 @@ class Baseline:
                 acc[name] += r[name]
             for le, n in json.loads(r["buckets"]).items():
                 acc["buckets"][le] = acc["buckets"].get(le, 0.0) + n
-        out: dict[str, list[dict[str, Any]]] = {"base_calls": [], "base_errors": [], "base_http_4xx": [], "base_p95": []}
+        names = ("base_calls", "base_errors", "base_http_4xx", "base_p95")
+        out: dict[str, list[dict[str, Any]]] = {name: [] for name in names}
         for key, acc in sorted(sums.items()):
             out["base_calls"].append(_sample(key, acc["calls"]))
             if acc["errors"]:

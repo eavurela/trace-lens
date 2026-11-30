@@ -6,14 +6,33 @@ R = Rules()
 
 def stats(endpoint="GET /x", calls=1000.0, errors=0.0, http_4xx=0.0, service="svc", span_kind="server"):
     return EndpointStats(
-        service=service, endpoint=endpoint, calls=calls, errors=errors, p95_ms=None, base_calls=0, base_errors=0,
-        base_p95_ms=None, calls_yesterday=None, span_kind=span_kind, http_4xx=http_4xx,
+        service=service,
+        endpoint=endpoint,
+        calls=calls,
+        errors=errors,
+        p95_ms=None,
+        base_calls=0,
+        base_errors=0,
+        base_p95_ms=None,
+        calls_yesterday=None,
+        span_kind=span_kind,
+        http_4xx=http_4xx,
     )
 
 
 def finding(kind, value, baseline=0.0, endpoint="GET /x", span_kind="server", new=False, codes=()):
-    return Finding(kind=kind, service="svc", endpoint=endpoint, severity="baja", value=value, baseline=baseline,
-                   new=new, threshold=0, span_kind=span_kind, codes=codes)
+    return Finding(
+        kind=kind,
+        service="svc",
+        endpoint=endpoint,
+        severity="baja",
+        value=value,
+        baseline=baseline,
+        new=new,
+        threshold=0,
+        span_kind=span_kind,
+        codes=codes,
+    )
 
 
 def test_errores_importan_por_pedidos_fallidos_o_por_porcentaje_con_trafico():
@@ -54,7 +73,9 @@ def test_las_dependencias_nunca_son_importantes_por_si_solas():
 def test_busiest_toma_los_top_por_servicio():
     s = [stats(f"GET /{i}", calls=i) for i in range(10)] + [stats("GET /otro", 1, service="b")]
     busy = busiest(s, 3)
-    assert busy == {stats_key("svc", f"GET /{i}", "server") for i in (9, 8, 7)} | {stats_key("b", "GET /otro", "server")}
+    assert busy == {stats_key("svc", f"GET /{i}", "server") for i in (9, 8, 7)} | {
+        stats_key("b", "GET /otro", "server")
+    }
     assert index_stats(s)[stats_key("b", "GET /otro", "server")].calls == 1
 
 

@@ -127,7 +127,8 @@ class Store:
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += (
-            " ORDER BY state='active' DESC, importance='importante' DESC, CASE severity WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END,"
+            " ORDER BY state='active' DESC, importance='importante' DESC,"
+            " CASE severity WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END,"
             " detected_at DESC LIMIT ?"
         )
         with self._lock:

@@ -219,7 +219,8 @@ def test_lo_menor_se_guarda_sin_explicar_y_pasa_a_importante_tras_tres_corridas(
     [it] = store.insights()
     assert it["importance"] == "importante" and it["importance_reason"] == "20 % de error, 40 pedidos fallidos"
     assert it["causes"] and tempo.searches > 0
-    assert store.importance_counts() == {"importante": 1, "menor": 0, "by_service": {SVC: {"importante": 1, "menor": 0}}}
+    one = {"importante": 1, "menor": 0}
+    assert store.importance_counts() == {**one, "by_service": {SVC: one}}
 
 
 def test_un_404_que_sube_queda_menor():

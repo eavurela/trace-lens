@@ -1,0 +1,481 @@
+"""La cadena de una falla en una traza: dónde explota, por dónde vino y qué señales hay. Sin I/O.
+
+Es la base del análisis para desarrollo ("Investigar con IA"): no alcanza con mostrar el código del span
+que falla, hay que seguir la falla hasta donde se originó. Acá se arma, a partir de la traza entera:
+
+- el **camino**: de la raíz al span elegido y, desde ahí, hacia abajo por los hijos con error hasta donde
+  nace. Solo los pasos que dicen algo (servidores, llamadas, spans con error o excepción);
+- las **llamadas** entre servicios del camino, con su código HTTP y si el pedido llegó a la aplicación
+  (si el servicio llamado no tiene span, respondió el balanceador);
+- las **excepciones** con sus frames de código propio (sin `node_modules` ni internos), listos para pedirle
+  a code-lens esas líneas;
+- **señales** que separan causas antes de leer código: respuesta HTML parseada como JSON, `Promise.all`
+  que tira abajo todo el pedido, pedido que no llegó, etc.
+
+Lo que no se ve en una sola traza (qué % de las llamadas falla, si arrancó con un deploy) lo suma
+`chain_service`.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+import urllib.parse
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from trace_lens.examine import mask, masked_path
+
+#: Pasos como máximo en el camino (una traza puede tener miles de spans).
+MAX_STEPS = 16
+#: Frames de código propio por excepción.
+MAX_FRAMES = 6
+MAX_TEXT = 400
+
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]{8,}")
+_JWT_ANY = re.compile(r"eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]{5,}")
+#: Prefijos del contenedor que no son parte del repo.
+_APP_PREFIXES = re.compile(r"^(?:file://)?(?:/home/node/app|/usr/src/app|/opt/app|/srv/app|/workspace|/app)/")
+_JS_FRAME = re.compile(r"^\s*at (?:async )?(?:(?P<fn>.+?) \()?(?P<file>[^()\s]+?):(?P<line>\d+)(?::\d+)?\)?\s*$")
+_PY_FRAME = re.compile(r'^\s*File "(?P<file>[^"]+)", line (?P<line>\d+)(?:, in (?P<fn>\S+))?')
+_GO_FRAME = re.compile(r"^\s*(?P<file>/\S+\.go):(?P<line>\d+)")
+_JAVA_FRAME = re.compile(r"^\s*at (?P<fn>[\w.$<>]+)\((?P<file>[\w$]+\.(?:java|kt)):(?P<line>\d+)\)")
+_VENDOR = re.compile(r"node_modules/|^node:|^internal/|site-packages/|/usr/lib/|/usr/local/lib/|/go/pkg/mod/")
+_INTERNAL_HOST = re.compile(r"^(?P<svc>[a-z0-9][a-z0-9_-]*)\.(?:(?:prod|stage|dev)\.)?internal-utn\.org$")
+
+
+@dataclass(frozen=True)
+class Frame:
+    path: str
+    line: int
+    function: str = ""
+
+
+@dataclass(frozen=True)
+class Exc:
+    type: str
+    message: str
+    frames: tuple[Frame, ...] = ()
+    #: Funciones de la pila que no son código propio pero explican algo (Promise.all, retries).
+    notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Span:
+    span_id: str
+    parent_id: str | None
+    service: str
+    name: str
+    kind: str
+    error: bool
+    message: str
+    start: float
+    end: float
+    attrs: dict[str, str] = field(default_factory=dict)
+    exceptions: tuple[Exc, ...] = ()
+
+    @property
+    def duration_ms(self) -> float:
+        return round((self.end - self.start) * 1000, 1)
+
+
+# --- leer la traza ---------------------------------------------------------------------------------
+
+
+def _hex(b64: str | None) -> str | None:
+    if not b64:
+        return None
+    try:
+        return base64.b64decode(b64).hex()
+    except (ValueError, TypeError):
+        return b64.lower()
+
+
+def _value(v: dict[str, Any]) -> str:
+    for key in ("stringValue", "intValue", "doubleValue", "boolValue"):
+        if key in v:
+            return str(v[key])
+    return ""
+
+
+def _attrs(items: list[dict[str, Any]] | None) -> dict[str, str]:
+    return {a.get("key", ""): _value(a.get("value") or {}) for a in items or []}
+
+
+def scrub(text: str, limit: int = MAX_TEXT) -> str:
+    """Mails, tokens y JWT fuera; el texto, recortado."""
+    text = _EMAIL.sub("•••@•••", text or "")
+    text = _BEARER.sub(lambda m: f"{m.group(1)} •••", text)
+    text = _JWT_ANY.sub("•••", text)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def repo_path(raw: str) -> str | None:
+    """`file:///home/node/app/src/util/index.js` → `src/util/index.js`; None si no es código propio."""
+    path = raw.strip()
+    if _VENDOR.search(path):
+        return None
+    path = _APP_PREFIXES.sub("", path)
+    if path.startswith("file://"):
+        path = path[len("file://") :]
+    if path.startswith("/"):
+        idx = path.find("/src/")
+        if idx < 0:
+            return None
+        path = path[idx + 1 :]
+    return path or None
+
+
+def parse_stack(stack: str) -> tuple[tuple[Frame, ...], tuple[str, ...]]:
+    """Frames de código propio (JS, Python, Go, Java) y notas de la pila (`Promise.all`)."""
+    frames: list[Frame] = []
+    notes: list[str] = []
+    for line in (stack or "").splitlines():
+        if "Promise.all" in line and "Promise.all" not in notes:
+            notes.append("Promise.all")
+        if "Promise.allSettled" in line and "Promise.allSettled" not in notes:
+            notes.append("Promise.allSettled")
+        m = _JS_FRAME.match(line) or _PY_FRAME.match(line) or _GO_FRAME.match(line) or _JAVA_FRAME.match(line)
+        if not m:
+            continue
+        path = repo_path(m.group("file"))
+        if not path:
+            continue
+        fn = (m.groupdict().get("fn") or "").replace("async ", "").strip()
+        frame = Frame(path=path, line=int(m.group("line")), function=fn)
+        if frame not in frames:
+            frames.append(frame)
+        if len(frames) >= MAX_FRAMES:
+            break
+    return tuple(frames), tuple(notes)
+
+
+def parse_spans(body: dict[str, Any]) -> list[Span]:
+    trace = body.get("trace", body) if isinstance(body, dict) else {}
+    out: list[Span] = []
+    for rs in trace.get("resourceSpans") or trace.get("batches") or []:
+        service = _attrs((rs.get("resource") or {}).get("attributes")).get("service.name") or "desconocido"
+        for ss in rs.get("scopeSpans") or rs.get("instrumentationLibrarySpans") or []:
+            for s in ss.get("spans") or []:
+                status = s.get("status") or {}
+                excs: list[Exc] = []
+                for ev in s.get("events") or []:
+                    if ev.get("name") != "exception":
+                        continue
+                    ea = _attrs(ev.get("attributes"))
+                    frames, notes = parse_stack(ea.get("exception.stacktrace", ""))
+                    excs.append(
+                        Exc(
+                            type=ea.get("exception.type", ""),
+                            message=scrub(ea.get("exception.message", "")),
+                            frames=frames,
+                            notes=notes,
+                        )
+                    )
+                out.append(
+                    Span(
+                        span_id=_hex(s.get("spanId")) or "",
+                        parent_id=_hex(s.get("parentSpanId")),
+                        service=service,
+                        name=s.get("name") or "",
+                        kind=(s.get("kind") or "").replace("SPAN_KIND_", "").lower() or "internal",
+                        error=status.get("code") == "STATUS_CODE_ERROR",
+                        message=scrub(status.get("message") or ""),
+                        start=int(s.get("startTimeUnixNano") or 0) / 1e9,
+                        end=int(s.get("endTimeUnixNano") or 0) / 1e9,
+                        attrs=_attrs(s.get("attributes")),
+                        exceptions=tuple(excs),
+                    )
+                )
+    return out
+
+
+# --- el camino -------------------------------------------------------------------------------------
+
+
+def host_service(host: str) -> str:
+    """`back-nodeapi.prod.internal-utn.org` → `back-nodeapi`; cualquier otro host queda igual."""
+    m = _INTERNAL_HOST.match((host or "").lower())
+    return m.group("svc") if m else host
+
+
+def _status_code(a: dict[str, str]) -> int | None:
+    raw = a.get("http.response.status_code") or a.get("http.status_code")
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def _target(a: dict[str, str]) -> str:
+    """Ruta y query del pedido, con valores sensibles enmascarados."""
+    full = a.get("url.full") or a.get("http.url") or ""
+    if full:
+        parsed = urllib.parse.urlsplit(full)
+        path, query = parsed.path, parsed.query
+    else:
+        path = a.get("url.path") or a.get("http.target", "").split("?")[0]
+        query = a.get("url.query") or (
+            a.get("http.target", "").split("?", 1)[1] if "?" in a.get("http.target", "") else ""
+        )
+    pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+    q = "&".join(f"{k}={mask(k, v)}" for k, v in pairs)
+    return masked_path(path) + (f"?{q}" if q else "")
+
+
+def _children(spans: list[Span]) -> dict[str, list[Span]]:
+    out: dict[str, list[Span]] = {}
+    for s in spans:
+        if s.parent_id and s.parent_id != s.span_id:
+            out.setdefault(s.parent_id, []).append(s)
+    for items in out.values():
+        items.sort(key=lambda x: x.start)
+    return out
+
+
+def _has_error_below(span: Span, children: dict[str, list[Span]], memo: dict[str, bool]) -> bool:
+    if span.span_id in memo:
+        return memo[span.span_id]
+    memo[span.span_id] = False  # corta ciclos
+    result = any(c.error or _has_error_below(c, children, memo) for c in children.get(span.span_id, []))
+    memo[span.span_id] = result
+    return result
+
+
+def pick_target(spans: list[Span], span_id: str | None) -> Span | None:
+    """El span pedido; si no hay, donde nace el error (con excepción si hay, si no el más profundo)."""
+    by_id = {s.span_id: s for s in spans}
+    if span_id and span_id.lower() in by_id:
+        return by_id[span_id.lower()]
+    children = _children(spans)
+    memo: dict[str, bool] = {}
+    origins = [s for s in spans if s.error and not _has_error_below(s, children, memo)]
+    if not origins:
+        return None
+    return sorted(origins, key=lambda s: (not s.exceptions, s.kind != "server", s.start))[0]
+
+
+def _ancestors(target: Span, by_id: dict[str, Span]) -> list[Span]:
+    path = [target]
+    seen = {target.span_id}
+    cur = target
+    while cur.parent_id and cur.parent_id in by_id and cur.parent_id not in seen:
+        cur = by_id[cur.parent_id]
+        seen.add(cur.span_id)
+        path.append(cur)
+    return list(reversed(path))
+
+
+def _error_path_down(target: Span, children: dict[str, list[Span]]) -> list[Span]:
+    """Desde el elegido, siguiendo el primer hijo con error (o con error debajo) hasta donde nace."""
+    memo: dict[str, bool] = {}
+    out: list[Span] = []
+    cur = target
+    seen = {target.span_id}
+    while True:
+        kids = [c for c in children.get(cur.span_id, []) if c.error or _has_error_below(c, children, memo)]
+        if not kids:
+            # Una llamada sin error marcado pero con 5xx/4xx también es parte del camino.
+            kids = [c for c in children.get(cur.span_id, []) if (_status_code(c.attrs) or 0) >= 500]
+        if not kids or kids[0].span_id in seen:
+            return out
+        cur = kids[0]
+        seen.add(cur.span_id)
+        out.append(cur)
+
+
+def _keep(s: Span, target: Span) -> bool:
+    return (
+        s.span_id == target.span_id
+        or s.kind in ("server", "client", "consumer", "producer")
+        or s.error
+        or bool(s.exceptions)
+    )
+
+
+def step_of(s: Span, children: dict[str, list[Span]]) -> dict[str, Any]:
+    a = s.attrs
+    step: dict[str, Any] = {
+        "span_id": s.span_id,
+        "service": s.service,
+        "kind": s.kind,
+        "name": s.name,
+        "duration_ms": s.duration_ms,
+        "error": s.error,
+    }
+    method = a.get("http.request.method") or a.get("http.method")
+    if method:
+        step["method"] = method
+    if a.get("http.route"):
+        step["route"] = a["http.route"]
+    code = _status_code(a)
+    if code is not None:
+        step["status_code"] = code
+    if s.message:
+        step["message"] = s.message
+    if s.kind == "client" and (a.get("server.address") or a.get("url.full") or a.get("net.peer.name")):
+        host = (
+            a.get("server.address")
+            or a.get("net.peer.name")
+            or urllib.parse.urlsplit(a.get("url.full", "")).hostname
+            or ""
+        )
+        step["calls"] = host_service(host)
+        step["host"] = host
+        step["target"] = _target(a)
+        callee_spans = [c for c in children.get(s.span_id, []) if c.kind == "server"]
+        step["reached"] = bool(callee_spans)
+    elif s.kind == "server":
+        target = _target(a)
+        if target and target != "/":
+            step["target"] = target
+    db_system = a.get("db.system.name") or a.get("db.system")
+    if db_system:
+        step["db"] = {
+            "system": db_system,
+            "operation": a.get("db.operation.name") or a.get("db.operation", ""),
+            "collection": a.get("db.collection.name") or a.get("db.mongodb.collection", ""),
+            "namespace": a.get("db.namespace") or a.get("db.name", ""),
+            "query": scrub(a.get("db.query.text") or a.get("db.statement", ""), 300),
+        }
+    if s.exceptions:
+        step["exceptions"] = [asdict(e) for e in s.exceptions]
+    return step
+
+
+def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]:
+    by_id = {s.span_id: s for s in spans}
+    target = pick_target(spans, span_id)
+    if target is None:
+        return {"found": False, "reason": "La traza no tiene spans con error", "spans": len(spans)}
+    children = _children(spans)
+    path = _ancestors(target, by_id) + _error_path_down(target, children)
+    kept = [s for s in path if _keep(s, target)]
+    if len(kept) > MAX_STEPS:
+        # Siempre quedan la raíz, el elegido y el final; del medio, los más cercanos al elegido.
+        i = next(i for i, s in enumerate(kept) if s.span_id == target.span_id)
+        keep_ids = {kept[0].span_id, kept[-1].span_id, target.span_id}
+        lo, hi = i, i
+        while len(keep_ids) < MAX_STEPS and (lo > 0 or hi < len(kept) - 1):
+            lo, hi = max(lo - 1, 0), min(hi + 1, len(kept) - 1)
+            keep_ids |= {kept[lo].span_id, kept[hi].span_id}
+        kept = [s for s in kept if s.span_id in keep_ids]
+    steps = [step_of(s, children) for s in kept]
+    origin = next((st for st in reversed(steps) if st.get("exceptions")), None) or next(
+        (st for st in reversed(steps) if st["error"]), steps[-1]
+    )
+    calls = [
+        {
+            "span_id": st["span_id"],
+            "caller": st["service"],
+            "callee": st["calls"],
+            "host": st.get("host", ""),
+            "method": st.get("method", ""),
+            "target": st.get("target", ""),
+            "status_code": st.get("status_code"),
+            "reached": st.get("reached", False),
+            "error": st["error"] or (st.get("status_code") or 0) >= 500,
+        }
+        for st in steps
+        if st.get("calls")
+    ]
+    return {
+        "found": True,
+        "target_span": target.span_id,
+        "origin_span": origin["span_id"],
+        "at": target.start,
+        "services": list(dict.fromkeys(st["service"] for st in steps)),
+        "steps": steps,
+        "calls": calls,
+        "spans": len(spans),
+    }
+
+
+# --- señales ---------------------------------------------------------------------------------------
+
+#: Mensajes de error comunes y lo que suelen querer decir (pista, no veredicto).
+KNOWN_ERRORS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"Unexpected token < in JSON|is not valid JSON|<!DOCTYPE|Unexpected token '<'", re.I),
+        "Se parseó como JSON una respuesta HTML (casi siempre la página de error de un balanceador o proxy): "
+        "el código no revisa el código de estado antes de parsear.",
+    ),
+    (
+        re.compile(r"Cannot read propert(?:y|ies) of (undefined|null)", re.I),
+        "Se accedió a un campo de algo que vino vacío: un dato que se suponía presente no llegó (respuesta, "
+        "documento o parámetro).",
+    ),
+    (
+        re.compile(r"Cast to (ObjectId|Number|Date) failed|CastError", re.I),
+        "Mongoose no pudo convertir un valor al tipo del esquema: llegó un dato con otro tipo o formato.",
+    ),
+    (re.compile(r"E11000 duplicate key", re.I), "Inserción duplicada contra un índice único."),
+    (re.compile(r"ECONNREFUSED", re.I), "El destino rechazó la conexión: no estaba escuchando en ese momento."),
+    (re.compile(r"ETIMEDOUT|ESOCKETTIMEDOUT|timeout of \d+ms exceeded|timed out", re.I), "Venció el tiempo de espera."),
+    (re.compile(r"ECONNRESET|socket hang up", re.I), "El otro lado cortó la conexión a mitad del pedido."),
+    (
+        re.compile(r"is not a function", re.I),
+        "Se llamó como función algo que no lo es (tipo inesperado o import roto).",
+    ),
+    (re.compile(r"ValidationError|validation failed", re.I), "El dato no pasó la validación del esquema."),
+]
+
+
+def signals(chain: dict[str, Any]) -> list[dict[str, str]]:
+    """Lo que la traza sola ya dice. Cada señal: `kind` y `text`."""
+    if not chain.get("found"):
+        return []
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add(kind: str, text: str) -> None:
+        if text not in seen:
+            seen.add(text)
+            out.append({"kind": kind, "text": text})
+
+    failing = [c for c in chain["calls"] if c["error"]]
+    if len(failing) > 1:
+        # Las de arriba solo devuelven lo que les pasó abajo: se nombra el recorrido y dónde nace.
+        names = [failing[0]["caller"]] + [c["callee"] for c in failing]
+        hops = " ← ".join(n for i, n in enumerate(names) if i == 0 or n != names[i - 1])
+        add(
+            "propagacion",
+            f"El error sube por la cadena ({hops}): los de arriba solo devuelven lo que les pasó abajo; "
+            f"nace en la llamada de {failing[-1]['caller']} a {failing[-1]['callee']}.",
+        )
+    for call in chain["calls"]:
+        code = call.get("status_code") or 0
+        if call["error"] and failing and call is not failing[-1] and call["reached"]:
+            continue
+        if call["error"] and not call["reached"] and code in (502, 503, 504):
+            add(
+                "no_llego",
+                f"El pedido de {call['caller']} a {call['callee']} ({call['method']} {call['target']}) no llegó a la "
+                f"aplicación: no hay span de {call['callee']} y respondió {code} el balanceador ({call['callee']} "
+                "caído, reiniciando o sin destinos sanos en ese momento).",
+            )
+        elif call["error"] and code >= 500 and call["reached"]:
+            add(
+                "falla_llamado",
+                f"{call['callee']} respondió {code} a {call['caller']}: el error está del lado de {call['callee']}.",
+            )
+        elif 400 <= code < 500:
+            add(
+                "rechazo",
+                f"{call['callee']} rechazó el pedido de {call['caller']} con {code}: lo que mandó {call['caller']} "
+                "no cumple lo que espera (datos, permisos o ruta).",
+            )
+    for st in chain["steps"]:
+        texts = [st.get("message", "")] + [e.get("message", "") for e in st.get("exceptions", [])]
+        for pattern, hint in KNOWN_ERRORS:
+            if any(pattern.search(t or "") for t in texts):
+                add("patron", f"{st['service']}: {hint}")
+        for exc in st.get("exceptions", []):
+            if "Promise.all" in exc.get("notes", ()):
+                add(
+                    "promise_all",
+                    f"{st['service']}: la falla ocurre dentro de un Promise.all; una sola llamada que falla hace "
+                    "fallar todo el pedido (Promise.allSettled o manejar el error de cada una lo evita).",
+                )
+    return out

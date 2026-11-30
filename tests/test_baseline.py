@@ -93,7 +93,8 @@ def test_el_engine_no_pide_la_base_a_prometheus_si_esta_calculada():
 
     store = Store(":memory:")
     base = Baseline(":memory:", prom_query, per_run=24)
-    engine = Engine(store, Prom(), None, lambda *a: [], Settings(prometheus_url="p", tempo_url="t"), now=lambda: NOW, baseline=base)
+    settings = Settings(prometheus_url="p", tempo_url="t")
+    engine = Engine(store, Prom(), None, lambda *a: [], settings, now=lambda: NOW, baseline=base)
     engine.run_once()
     assert not [q for q in asked if "[24h]" in q]
     st = engine.last_stats[0]

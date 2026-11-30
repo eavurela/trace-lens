@@ -9,7 +9,7 @@ cuando fue candidato `streak` corridas seguidas.
 |---|---|
 | Errores (endpoint propio) | fallan ≥ `min_failed` pedidos, o ≥ `min_error_ratio` con ≥ `real_traffic` pedidos |
 | Caída de tráfico | cae ≥ `drop_ratio` (ya pide volumen ayer, ver `detect`) |
-| Latencia (endpoint propio) | p95 ≥ `latency_factor` x lo habitual, ≥ `latency_min_ms` y es de los `top` con más tráfico |
+| Latencia (endpoint propio) | p95 ≥ `latency_factor` x lo habitual, ≥ `latency_min_ms`, entre los `top` más usados |
 | 4xx | 401/403 son ≥ `auth_ratio` de los pedidos, con ≥ `real_traffic` (que es nuevo ya lo pide `detect`) |
 | Dependencia (span de cliente) | nunca: si arrastra a un endpoint propio, aparece en sus causas |
 

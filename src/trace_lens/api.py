@@ -77,8 +77,25 @@ def create_app(
     briefer: Any | None = None,
     originer: Originer | None = None,
     stack_get: StackGet | None = None,
+    chainer: Any | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
+
+    @app.get("/traces/{trace_id}/chain")
+    def trace_chain(
+        trace_id: Annotated[str, Path(pattern=r"^[0-9a-fA-F]{16,32}$")],
+        span: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F]{16}$")] = None,
+        code: bool = True,
+    ) -> dict[str, Any]:
+        """La cadena de una falla: de la raíz al span (o a donde nace el error) y hacia abajo, con las
+        llamadas entre servicios, excepciones y frames, el patrón de cada llamada que falló, deploys,
+        hallazgos, código (code-lens) y señales que separan causas. Base de \"Investigar con IA\"."""
+        if chainer is None:
+            raise HTTPException(503, "cadena no configurada")
+        try:
+            return chainer.chain(trace_id.lower(), span.lower() if span else None, code)
+        except OSError as exc:
+            raise HTTPException(502, f"Tempo no respondió: {type(exc).__name__}") from exc
 
     @app.get("/services/{service}/brief")
     def service_brief(

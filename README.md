@@ -39,7 +39,8 @@ Escucha en `127.0.0.1:7500`.
 
 | Endpoint | Para qué |
 |---|---|
-| `GET /insights?state=active\|resolved\|all&service=&hours=24` | Hallazgos, abiertos primero y por severidad |
+| `GET /insights?state=active\|resolved\|all&service=&hours=24&importance=importante\|menor\|all` | Hallazgos, los importantes primero, y `counts` por servicio |
+| `GET /traces/{trace_id}/chain?span=&code=true` | La cadena de una falla, base de "Investigar con IA" (ver abajo) |
 | `GET /examine?service=&endpoint=&kind=server\|client&minutes=60&limit=100` | Con qué valores reales se llamó al endpoint y en cuáles se concentran las fallas |
 | `GET /health` | Cantidades y estado del detector (última corrida, último error, fuentes de deploys) |
 
@@ -51,7 +52,25 @@ DynamoDB, colección, host). Un valor "concentra" las fallas si está en la mita
 fallan y al menos 30 puntos menos en las que andan.
 
 Cada hallazgo trae `summary`, `started_at`, `value`/`baseline`, `causes`, `deploy` y `search` (los
-filtros para abrir sus trazas en el módulo Trazas de CloudPanel).
+filtros para abrir sus trazas en el módulo Trazas de CloudPanel), y su `importance` (`importante` o
+`menor`, ver `importance.py`) con el motivo.
+
+`/traces/{id}/chain` sigue una falla de punta a punta (`chain.py` arma, `chain_service.py` suma fuentes):
+
+- **camino**: de la raíz al span pedido (o a donde nace el error) y hacia abajo por los hijos con error;
+  cada paso con servicio, ruta, código HTTP, mensaje, consultas a la base y excepciones con sus frames de
+  código propio (sin `node_modules` ni internos);
+- **llamadas** entre servicios, y si el pedido llegó a la aplicación (sin span del llamado respondió el
+  balanceador);
+- **patrón** de la llamada donde nace el error, en los 15 min de la traza: % de falla de A a B y si falla
+  solo este llamador o todos (grafo de servicios); si el pedido no llegó, cuántas respuestas con ese código
+  recibió A (spanmetrics, porque el grafo no las ve);
+- **deploys** de los servicios del camino (6 h antes, con commit) y **hallazgos** de esos endpoints;
+- **código** desde code-lens (`CODE_LENS_URL`): las líneas de cada frame y el handler de cada servidor;
+- **señales** que separan causas: el error se propaga y nace en tal llamada, no llegó, HTML parseado como
+  JSON, `Promise.all`, contrato (casi todas fallan), dato puntual, solo este llamador, deploy reciente.
+
+Si una fuente no responde, la cadena sale igual y lo dice en `gaps`. Mails, tokens y JWT van enmascarados.
 
 ## Despliegue
 

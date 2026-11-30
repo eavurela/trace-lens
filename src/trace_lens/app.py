@@ -14,10 +14,11 @@ import uvicorn
 from trace_lens.accumulation import cluster_accumulation
 from trace_lens.anatomy_job import AnatomyJob
 from trace_lens.anatomy_store import AnatomyStore
-from trace_lens.baseline import Baseline
 from trace_lens.api import create_app
+from trace_lens.baseline import Baseline
 from trace_lens.brief import BriefService
 from trace_lens.callers import find_callers
+from trace_lens.chain_service import ChainService
 from trace_lens.clients import Deploys, PromClient, TempoClient, get_json
 from trace_lens.config import Settings, settings_from_env
 from trace_lens.context import service_context
@@ -233,6 +234,17 @@ def _originer(settings: Settings, runner: Runner) -> Callable[[str, str, float],
     return OriginResolver(ip_body, runner.tempo, runner.ecs_names, TtlCache(ttl=600), vpn, vpn_user).origin
 
 
+def _chainer(settings: Settings, runner: Runner, store: Store) -> ChainService:
+    """La cadena de una falla: Tempo, el grafo de servicios, deploys, hallazgos y, si está, code-lens."""
+    code = None
+    if settings.code_lens_url:
+
+        def code(path: str, params: dict[str, Any]) -> Any:
+            return get_json(f"{settings.code_lens_url}/{path}", params, timeout=20)
+
+    return ChainService(runner.tempo.trace, runner.prom.query, runner.deploys, store, code)
+
+
 def _stack_get(settings: Settings) -> Callable[[str, dict[str, Any]], Any] | None:
     """Lecturas de stack-lens para la pantalla de Clusters (la vista de nodos tarda ~10 s)."""
     if not settings.stack_lens_url:
@@ -271,6 +283,7 @@ def main() -> None:
             runner.brief,
             _originer(settings, runner),
             _stack_get(settings),
+            _chainer(settings, runner, store),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),
