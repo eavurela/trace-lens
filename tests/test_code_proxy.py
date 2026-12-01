@@ -74,3 +74,16 @@ def test_errores_de_code_lens_se_reenvian_cortos() -> None:
     assert r.status_code == 404 and "no esta ese archivo" in r.json()["detail"]
     r = client(Code(TimeoutError())).get("/code/source", params={"service": "ms-a", "path": "x"})
     assert r.status_code == 502
+
+
+def test_search_y_handler() -> None:
+    code = Code()
+    c = client(code)
+    assert c.get("/code/search", params={"service": "uis-julia", "text": "document-analysis"}).status_code == 200
+    handler = c.get("/code/handler", params={"service": "ms-auth", "endpoint": "POST /public-api/person"})
+    assert handler.status_code == 200
+    assert code.calls == [
+        ("search", {"service": "uis-julia", "text": "document-analysis", "limit": 30}),
+        ("handler", {"service": "ms-auth", "endpoint": "POST /public-api/person"}),
+    ]
+    assert c.get("/code/search", params={"service": "x", "text": "ab"}).status_code == 422

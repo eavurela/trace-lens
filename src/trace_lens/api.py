@@ -126,6 +126,25 @@ def create_app(
         """Dónde está un símbolo (code-lens `/find`, índice de agentreviewer)."""
         return code_lens("find", {"term": term, "repo": repo, "limit": limit})
 
+    @app.get("/code/search")
+    def code_search(
+        service: Annotated[str, Query(pattern=CODE_NAME)],
+        text: Annotated[str, Query(min_length=3, max_length=120)],
+        commit: Annotated[str | None, Query(pattern=SHA)] = None,
+        limit: Annotated[int, Query(ge=1, le=60)] = 30,
+    ) -> Any:
+        """Dónde aparece un texto literal en el repo de un servicio (code-lens `/search`)."""
+        return code_lens("search", {"service": service, "text": text, "commit": commit, "limit": limit})
+
+    @app.get("/code/handler")
+    def code_handler(
+        service: Annotated[str, Query(pattern=CODE_NAME)],
+        endpoint: Annotated[str, Query(min_length=1, max_length=300)],
+        commit: Annotated[str | None, Query(pattern=SHA)] = None,
+    ) -> Any:
+        """Dónde se declara un endpoint (`POST /a/{id}`) en el repo de un servicio (code-lens `/handler`)."""
+        return code_lens("handler", {"service": service, "endpoint": endpoint, "commit": commit})
+
     @app.get("/code/resolve")
     def code_resolve(service: Annotated[str, Query(pattern=CODE_NAME)]) -> Any:
         """El repo de un servicio (code-lens `/resolve`)."""
