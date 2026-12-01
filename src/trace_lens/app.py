@@ -245,6 +245,17 @@ def _chainer(settings: Settings, runner: Runner, store: Store) -> ChainService:
     return ChainService(runner.tempo.trace, runner.prom.query, runner.deploys, store, code)
 
 
+def _code_get(settings: Settings) -> Callable[[str, dict[str, Any]], Any] | None:
+    """code-lens para el panel (\"Investigar con IA\"): leer código y buscar símbolos."""
+    if not settings.code_lens_url:
+        return None
+
+    def get(path: str, params: dict[str, Any]) -> Any:
+        return get_json(f"{settings.code_lens_url}/{path}", params, timeout=20)
+
+    return get
+
+
 def _stack_get(settings: Settings) -> Callable[[str, dict[str, Any]], Any] | None:
     """Lecturas de stack-lens para la pantalla de Clusters (la vista de nodos tarda ~10 s)."""
     if not settings.stack_lens_url:
@@ -284,6 +295,7 @@ def main() -> None:
             _originer(settings, runner),
             _stack_get(settings),
             _chainer(settings, runner, store),
+            _code_get(settings),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),

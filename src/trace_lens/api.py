@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
+import urllib.error
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, Literal
@@ -26,6 +28,9 @@ Accumulator = Callable[[str, int], dict[str, Any]]
 CLUSTER = r"^[\w-]{1,100}$"
 #: (dirección, desde, hasta, trazas de muestra) -> servicios que llaman a esa dirección.
 Caller = Callable[[str, float, float, int], dict[str, Any]]
+#: Servicio o repo de code-lens (`ms-auth`, `uis/attendace-orq`).
+CODE_NAME = r"^[\w.@/-]{1,120}$"
+SHA = r"^[0-9a-fA-F]{7,40}$"
 ADDRESS = r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$"
 #: (direcciones de un cluster, desde, hasta, trazas de muestra) -> llamadas por endpoint raíz.
 Fanner = Callable[[list[str], float, float, int], dict[str, Any]]
@@ -78,8 +83,53 @@ def create_app(
     originer: Originer | None = None,
     stack_get: StackGet | None = None,
     chainer: Any | None = None,
+    code_get: Callable[[str, dict[str, Any]], Any] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
+
+    def code_lens(path: str, params: dict[str, Any]) -> Any:
+        """Reenvía a code-lens. Los errores vuelven con su código y un detalle corto, sin la URL interna."""
+        if code_get is None:
+            raise HTTPException(503, "code-lens no está configurado (CODE_LENS_URL)")
+        try:
+            return code_get(path, {k: v for k, v in params.items() if v is not None})
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = str(json.loads(exc.read().decode("utf-8")).get("detail", ""))[:300]
+            except (ValueError, AttributeError, OSError):
+                detail = ""
+            raise HTTPException(exc.code if 400 <= exc.code < 500 else 502, detail or f"code-lens {exc.code}") from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(502, f"code-lens no respondió: {type(exc).__name__}") from exc
+
+    @app.get("/code/source")
+    def code_source(
+        service: Annotated[str, Query(pattern=CODE_NAME)],
+        path: Annotated[str, Query(min_length=1, max_length=300)],
+        line: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
+        before: Annotated[int, Query(ge=0, le=40)] = 10,
+        after: Annotated[int, Query(ge=0, le=80)] = 20,
+        commit: Annotated[str | None, Query(pattern=SHA)] = None,
+    ) -> Any:
+        """Unas líneas de un archivo del repo de un servicio, en un commit (code-lens `/source`)."""
+        return code_lens(
+            "source",
+            {"service": service, "path": path, "line": line, "before": before, "after": after, "commit": commit},
+        )
+
+    @app.get("/code/find")
+    def code_find(
+        term: Annotated[str, Query(min_length=1, max_length=200)],
+        repo: Annotated[str | None, Query(pattern=CODE_NAME)] = None,
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    ) -> Any:
+        """Dónde está un símbolo (code-lens `/find`, índice de agentreviewer)."""
+        return code_lens("find", {"term": term, "repo": repo, "limit": limit})
+
+    @app.get("/code/resolve")
+    def code_resolve(service: Annotated[str, Query(pattern=CODE_NAME)]) -> Any:
+        """El repo de un servicio (code-lens `/resolve`)."""
+        return code_lens("resolve", {"service": service})
 
     @app.get("/traces/{trace_id}/chain")
     def trace_chain(
