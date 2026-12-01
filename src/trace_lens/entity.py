@@ -266,3 +266,7 @@ class TtlCache:
         with self._lock:
             self._items[key] = (now, value)
         return value
+
+    def put(self, key: str, value: Any) -> None:
+        with self._lock:
+            self._items[key] = (self._clock(), value)

@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from trace_lens.callers import Searcher, summarize_callers
-from trace_lens.entity import _ts
+from trace_lens.entity import TtlCache, _ts
 
 log = logging.getLogger("trace_lens.mongo_origin")
 
@@ -25,9 +25,15 @@ log = logging.getLogger("trace_lens.mongo_origin")
 _INFRA = re.compile(r"node-exporter|otel|collector|cadvisor|promtail|fluent|datadog|ecs-agent", re.I)
 _DB = re.compile(r"^[\w-]{1,64}$")
 _COLLECTION = re.compile(r"^[\w.-]{1,120}$")
-#: Ventana para saber quién llama a la colección: las horas antes de la consulta.
-CALLERS_WINDOW_S = 6 * 3600
+#: Ventana para saber quién llama a la colección: la hora antes de la consulta. Con 6 h, una búsqueda sobre
+#: logger_db.logs tardaba hasta 31 s en Tempo (2026-12-01) y lo mantenía en 6 copias.
+CALLERS_WINDOW_S = 3600
 CALLERS_SAMPLE = 200
+#: Quién llama a una colección casi no cambia: una búsqueda por colección cada tantas horas, no una por
+#: hora de cada evento.
+CALLERS_TTL_S = 6 * 3600
+#: Una búsqueda que falló (Tempo cargado, corte por tiempo) no se repite en cada pedido.
+CALLERS_FAILED_TTL_S = 300
 _PREFIX = re.compile(r"^(prod|stage|dev)-|^family:")
 
 
@@ -106,6 +112,8 @@ class OriginResolver:
         cache: Any,
         vpn_ips: frozenset[str] = frozenset(),
         vpn_user: Callable[[str, float], dict[str, Any] | None] | None = None,
+        callers_cache: Any = None,
+        failed_cache: Any = None,
     ) -> None:
         self._ip_body = ip_body
         self._tempo = tempo
@@ -113,14 +121,22 @@ class OriginResolver:
         self._cache = cache
         self._vpn_ips = vpn_ips
         self._vpn_user = vpn_user
+        self._callers_cache = callers_cache or TtlCache(ttl=CALLERS_TTL_S)
+        self._failed = failed_cache or TtlCache(ttl=CALLERS_FAILED_TTL_S)
 
     def _callers(self, ns: str, at: float) -> list[str]:
         def load() -> list[str]:
             body = self._tempo.search_body(ns_callers_query(ns), at - CALLERS_WINDOW_S, at + 300, CALLERS_SAMPLE)
             return [c["service"] for c in summarize_callers(body, CALLERS_SAMPLE)["callers"]]
 
-        # Por hora: los que llaman a una colección no cambian de un minuto a otro.
-        return list(self._cache.get(f"origin:callers:{ns}:{int(at // 3600)}", load))
+        failed = self._failed.get(f"origin:callers-failed:{ns}", lambda: None)
+        if failed is not None:
+            raise OSError(f"Tempo falló hace poco para {ns}: {failed}")
+        try:
+            return list(self._callers_cache.get(f"origin:callers:{ns}", load))
+        except OSError as exc:
+            self._failed.put(f"origin:callers-failed:{ns}", str(exc) or type(exc).__name__)
+            raise
 
     def _who_on_vpn(self, ip: str, port: int | None, at: float) -> dict[str, Any]:
         """La persona detrás de ip:puerto del NAT de la VPN en ese momento (vpn-lens), si se sabe."""

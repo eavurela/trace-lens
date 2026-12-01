@@ -143,3 +143,65 @@ def test_por_la_vpn_dice_quien_era_con_el_puerto():
     assert asked == [("10.0.11.95:48406", AT)]
     # Sin puerto no hay a quién preguntar: queda como VPN a secas.
     assert "user" not in resolver.origin("10.0.11.95", "lp_db.lps", AT)
+
+
+# --- Cuidar a Tempo (2026-12-01): la búsqueda de quién llama a una colección corría 6 h de trazas, una vez por
+# --- hora de cada evento y cada 10 min; logger_db.logs llegó a ~60 búsquedas por hora de hasta 31 s.
+
+
+class _CountingTempo(_Tempo):
+    def __init__(self) -> None:
+        super().__init__()
+        self.windows: list[float] = []
+
+    def search_body(self, query, start, end, limit):
+        self.windows.append(end - start)
+        return super().search_body(query, start, end, limit)
+
+
+def test_una_sola_busqueda_por_coleccion_aunque_los_eventos_sean_de_horas_distintas():
+    tempo = _CountingTempo()
+    resolver = OriginResolver(lambda ip: IP_BODY, tempo, _ecs, TtlCache(ttl=300))
+    for hours in range(5):
+        resolver.origin("10.0.60.121", "logger_db.logs", AT - hours * 3600)
+    assert tempo.calls == 1
+
+
+def test_la_busqueda_mira_una_hora_de_trazas():
+    tempo = _CountingTempo()
+    OriginResolver(lambda ip: IP_BODY, tempo, _ecs, TtlCache(ttl=300)).origin("10.0.60.121", "logger_db.logs", AT)
+    assert tempo.windows and max(tempo.windows) <= 3600 + 300
+
+
+def test_quienes_llaman_se_guardan_horas_no_minutos():
+    now = [0.0]
+    tempo = _CountingTempo()
+    resolver = OriginResolver(
+        lambda ip: IP_BODY, tempo, _ecs, TtlCache(ttl=600, clock=lambda: now[0]),
+        callers_cache=TtlCache(ttl=6 * 3600, clock=lambda: now[0]),
+    )
+    resolver.origin("10.0.60.121", "logger_db.logs", AT)
+    now[0] = 3 * 3600
+    resolver.origin("10.0.60.121", "logger_db.logs", AT)
+    assert tempo.calls == 1
+
+
+def test_si_tempo_falla_no_se_reintenta_en_cada_pedido():
+    class _Slow:
+        calls = 0
+
+        def search_body(self, query, start, end, limit):
+            _Slow.calls += 1
+            raise OSError("timed out")
+
+    now = [0.0]
+    resolver = OriginResolver(
+        lambda ip: IP_BODY, _Slow(), _ecs, TtlCache(ttl=600, clock=lambda: now[0]),
+        failed_cache=TtlCache(ttl=300, clock=lambda: now[0]),
+    )
+    for _ in range(4):
+        assert resolver.origin("10.0.60.121", "logger_db.logs", AT)["candidates"]
+    assert _Slow.calls == 1
+    now[0] = 301
+    resolver.origin("10.0.60.121", "logger_db.logs", AT)
+    assert _Slow.calls == 2
