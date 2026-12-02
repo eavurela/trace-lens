@@ -1,0 +1,16 @@
+[
+  { "id": "julia-502-validacion", "trace": "a26131e4e8bb6f834462201d8c4d4041", "span": "5414d2a4305893a9",
+    "expected": "Nace en ms-learningproposal POST validateSpecificLogic a back-nodeapi: no llegó (502 del balanceador). ms-learningproposal src/util/index.js:69 hace response.json() sin mirar el status (HTML como JSON) y corre dentro de un Promise.all (studentAcademicStatus.js:143) que tira todo educational-programs." },
+  { "id": "julia-document-analysis", "trace": "e494df04ab585eb9838e43981a894264" },
+  { "id": "auth-person", "trace": "517e1e1ab68851a9c77829c9d2dca636" },
+  { "id": "sofiaorq-get", "trace": "fade4b045421af884baca1cacf35d7a1" },
+  { "id": "julia-events", "trace": "4e8dc0b003d68119936999bcb90f1e53" },
+  { "id": "owner-totals-502", "trace": "445f3009858faac7452b2309386665f1",
+    "expected": "back-owner devuelve 502 aunque ms-auth y ms-participation (GET /api/participation-teacher/totals) respondieron 200: el error nace en back-owner al procesar la respuesta de participation (customRequest o lo que hace con el resultado) y el catch lo convierte en 502 genérico (resolveUpstreamErrorStatus). No es que el pedido no salió." },
+  { "id": "partner-401-ruta", "trace": "159c716e40573361ff66bf554682f7f3",
+    "expected": "ms-partner students.js:90 (y :110) llama a la ruta privada /api/participation de ms-back-partners con la credencial del evento público (appToken/realm, sin Bearer): falla siempre (401; una vez 414 por la lista de entity-ids en la URL) mientras las llamadas por /public-api/ui-comp/* andan. No es un token vencido. El catch { break } y el deleteMany antes de chequear vacío dejan el caché de alumnos vacío." },
+  { "id": "owner-totals-vacio", "trace": "19e47255b16193a9d75790ffa5933387",
+    "expected": "Mismo bug que owner-totals-502 con otro mainEntityId: ms-participation participationTeacher.js:209 hace res.send(...result) y con aggregate vacío responde 200 sin cuerpo; back-owner .json() da Unexpected end of JSON input → 502. 10.0.41.55 es mongo-participation. Es el dato, no un corte: reintentar no lo arregla." },
+  { "id": "payments-put-openapi", "trace": "dc07dcbe1603a98b530a8132b40f55e2",
+    "expected": "ms-participation rechaza con 400 el PUT /api/participation/17444085 (via back-nodeapi) en la validación OpenAPI: dos reglas not de escritura de payment-debt (participationStatusByType.js: falta data.description y/o data.typeOfDebt) y el oneOf. ms-payments releaseParticipation reenvía el documento leído entero con status Pending; una deuda vieja sin esos campos falla solo al escribir. Ya pasaba (86 en 72 h). ms-payments lo convierte en 500 después de un pago aprobado." }
+]
