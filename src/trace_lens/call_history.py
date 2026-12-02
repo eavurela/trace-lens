@@ -8,8 +8,11 @@ ruta" de "a veces: el dato o el momento". Es una muestra, no un conteo total: al
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
+
+from trace_lens.examine import templatize
 
 log = logging.getLogger(__name__)
 
@@ -25,6 +28,15 @@ def _q(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def path_regex(target: str) -> str:
+    """Ruta de la llamada como regex: sin query y con los ids como comodín (`/api/x/123` → `/api/x/[^/]+`)."""
+    path = (target or "").split("?", 1)[0]
+    if not path or path == "/":
+        return ""
+    template = templatize(path)[0]
+    return re.escape(template).replace(re.escape("{id}"), "[^/?]+")
+
+
 def history_query(call: dict[str, Any], *, error: bool) -> str:
     host, method = _q(call.get("host") or call["callee"]), _q(call.get("method") or "")
     where = [
@@ -35,6 +47,14 @@ def history_query(call: dict[str, Any], *, error: bool) -> str:
     ]
     if method:
         where.append(f'(span.http.request.method="{method}" || span.http.method="{method}")')
+    path = path_regex(call.get("target") or "")
+    if path:
+        # La misma ruta, venga en url.full, url.path o http.target/http.url (según la versión de la instrumentación).
+        p = _q(path)
+        where.append(
+            f'(span.url.full=~"https?://[^/]+{p}([?#].*)?" || span.url.path=~"{p}" || '
+            f'span.http.target=~"{p}([?#].*)?" || span.http.url=~"https?://[^/]+{p}([?#].*)?")'
+        )
     return "{" + " && ".join(where) + "}"
 
 
@@ -72,7 +92,8 @@ def call_history(search: SearchBody, call: dict[str, Any], at: float) -> dict[st
 def history_signal(h: dict[str, Any] | None, call: dict[str, Any]) -> dict[str, str] | None:
     if not h or h["failed"] + h["ok"] == 0:
         return None
-    what = f"{call['caller']} → {call['callee']} {call.get('method') or ''}".rstrip()
+    route = (call.get("target") or "").split("?", 1)[0]
+    what = f"{call['caller']} → {call['callee']} {call.get('method') or ''} {route}".rstrip()
     window = f"en los últimos {h['window_min']} min"
     if h["ok"] == 0 and h["failed"] >= 2:
         since = f" (la primera de la muestra, hace {h['first_failure_min']} min)" if h["first_failure_min"] else ""

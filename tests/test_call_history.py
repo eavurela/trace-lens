@@ -3,7 +3,7 @@ la última media hora. Separa "falla siempre" (credencial, configuración, ruta)
 
 from __future__ import annotations
 
-from trace_lens.call_history import call_history, history_query, history_signal
+from trace_lens.call_history import call_history, history_query, history_signal, path_regex
 
 AT = 1_796_240_000.0
 NS = 1_000_000_000
@@ -30,6 +30,14 @@ def test_la_consulta_busca_esa_llamada_por_host_y_metodo() -> None:
     assert 'resource.service.name="front-felipe-sceu"' in q and "kind=client" in q and "status=error" in q
     assert 'span.server.address="api.ipapi.com"' in q and 'span.http.request.method="GET"' in q
     assert "status!=error" in history_query(CALL, error=False)
+
+
+def test_filtra_por_la_ruta_con_ids_como_comodin() -> None:
+    call = {**CALL, "target": "/api/participation/17444085?x=1"}
+    q = history_query(call, error=True)
+    assert "/api/participation/[^/?]+" in q, q
+    assert "x=1" not in q
+    assert path_regex("/") == "" and path_regex("") == ""
 
 
 def test_falla_siempre() -> None:
