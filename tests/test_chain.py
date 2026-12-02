@@ -480,3 +480,34 @@ def test_misma_ruta_que_a_veces_anda_es_dato_o_momento() -> None:
     chain = build_chain(parse_spans(_partner(extra_same_route_ok=4)))
     texts = " ".join(s["text"] for s in signals(chain))
     assert "anduvo 4 y falló 3" in texts
+
+
+def test_lo_que_no_es_servicio_se_describe_y_trae_la_consulta() -> None:
+    """10.0.41.55 en la traza es mongo-participation: la cadena lo dice (y la consulta), no una IP suelta."""
+    seen = []
+
+    def describe(address, at):
+        seen.append((address, at))
+        return {
+            "entities": [
+                {
+                    "name": "mongo-participation",
+                    "kind": "mongodb",
+                    "status": "ok",
+                    "checks": [{"text": "125 conexiones"}, {"text": "CPU 4 %"}],
+                    "host": {"cpu_pct": 4.0},
+                }
+            ]
+        }
+
+    svc = ChainService(lambda t: OWNER, lambda q, time=None: [], lambda *a: [], Store(":memory:"), None, describe)
+    ch = svc.chain("cd" * 16)
+    mongo = next(c for c in ch["origin_calls"] if c["callee"] == "10.0.41.55")
+    assert mongo["db"]["system"] == "mongodb"
+    assert mongo["callee_entity"] == {
+        "name": "mongo-participation",
+        "kind": "mongodb",
+        "status": "ok",
+        "checks": ["125 conexiones", "CPU 4 %"],
+    }
+    assert [a for a, _ in seen] == ["10.0.41.55"], "solo lo que no es un servicio de la traza, una vez"

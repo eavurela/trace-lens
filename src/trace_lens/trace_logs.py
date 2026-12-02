@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from trace_lens.chain import scrub
+from trace_lens.chain import KNOWN_ERRORS, scrub
 
 NS = 1_000_000_000
 #: Líneas que trae Loki como máximo (antes de agrupar y recortar).
@@ -71,6 +71,9 @@ class TraceLogs:
                 "count": 1,
                 "trace": bool(trace_id and trace_id in raw),
             }
+            hint = next((h for pattern, h in KNOWN_ERRORS if pattern.search(raw)), None)
+            if hint:
+                grouped[text]["hint"] = hint
         lines = list(grouped.values())
         return {
             "service": service,

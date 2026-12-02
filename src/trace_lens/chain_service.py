@@ -184,6 +184,10 @@ def pattern_signals(p: dict[str, Any]) -> list[dict[str, str]]:
     return out
 
 
+#: Direcciones sin trazas (IPs, hosts) que se describen por cadena.
+MAX_ENTITIES = 4
+
+
 class ChainService:
     def __init__(
         self,
@@ -192,7 +196,9 @@ class ChainService:
         deploys: DeploySource,
         store: Any,
         code: CodeGet | None = None,
+        describe: Callable[[str, float | None], dict[str, Any]] | None = None,
     ) -> None:
+        self._describe = describe
         self._trace = trace
         self._query = query
         self._deploys = deploys
@@ -234,10 +240,42 @@ class ChainService:
                     }
                 )
         ch["signals"] = sigs
+        self._entities(ch, gaps)
         if with_code and self._code is not None:
             ch["code"] = self._code_of(ch, gaps)
         ch["gaps"] = gaps
         return ch
+
+    def _entities(self, ch: dict[str, Any], gaps: list[str]) -> None:
+        """Lo que se llamó y no es un servicio de la traza (una IP, un host): qué es y cómo estaba (10.0.41.55 →
+        mongo-participation), para que no quede como una dirección suelta."""
+        if self._describe is None:
+            return
+        done: dict[str, dict[str, Any] | None] = {}
+        for call in ch.get("origin_calls") or []:
+            address = call["callee"]
+            if "callee_endpoint" in call or address in ch["services"]:
+                continue
+            if address not in done:
+                if len(done) >= MAX_ENTITIES:
+                    continue
+                try:
+                    found = (self._describe(address, ch["at"]).get("entities") or [{}])[0]
+                except Exception as exc:  # noqa: BLE001 - sin descripción la cadena sigue
+                    gaps.append(f"qué es {address}: {type(exc).__name__}")
+                    found = {}
+                done[address] = (
+                    {
+                        "name": found.get("name"),
+                        "kind": found.get("kind"),
+                        "status": found.get("status"),
+                        "checks": [c.get("text") for c in found.get("checks") or [] if c.get("text")],
+                    }
+                    if found.get("name")
+                    else None
+                )
+            if done[address]:
+                call["callee_entity"] = done[address]
 
     def _recent_deploys(self, ch: dict[str, Any], sigs: list[dict[str, str]], gaps: list[str]) -> dict[str, Any]:
         out: dict[str, Any] = {}

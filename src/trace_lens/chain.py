@@ -389,6 +389,8 @@ def origin_calls(origin: Span, children: dict[str, list[Span]], skip: set[str]) 
         }
         if callee is not None:
             call["callee_endpoint"] = callee.name
+        if st.get("db"):
+            call["db"] = st["db"]
         out.append(call)
         if len(out) >= MAX_ORIGIN_CALLS:
             break
@@ -523,6 +525,12 @@ KNOWN_ERRORS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(r"Cast to (ObjectId|Number|Date) failed|CastError", re.I),
         "Mongoose no pudo convertir un valor al tipo del esquema: llegó un dato con otro tipo o formato.",
+    ),
+    (
+        re.compile(r"Unexpected end of JSON input", re.I),
+        "Se parseó como JSON una respuesta vacía: el servicio llamado respondió sin cuerpo (res.send() sin "
+        "argumento, spread de un array vacío, 204) o se cortó. Mirá qué devuelve su handler cuando no hay datos: "
+        "si depende del dato, reintentar no lo arregla.",
     ),
     (re.compile(r"E11000 duplicate key", re.I), "Inserción duplicada contra un índice único."),
     (re.compile(r"ECONNREFUSED", re.I), "El destino rechazó la conexión: no estaba escuchando en ese momento."),

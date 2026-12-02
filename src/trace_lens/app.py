@@ -241,7 +241,7 @@ def _chainer(settings: Settings, runner: Runner, store: Store) -> ChainService:
         def code(path: str, params: dict[str, Any]) -> Any:
             return get_json(f"{settings.code_lens_url}/{path}", params, timeout=20)
 
-    return ChainService(runner.tempo.trace, runner.prom.query, runner.deploys, store, code)
+    return ChainService(runner.tempo.trace, runner.prom.query, runner.deploys, store, code, _describer(settings))
 
 
 def _code_get(settings: Settings) -> Callable[[str, dict[str, Any]], Any] | None:

@@ -71,3 +71,9 @@ def test_no_pierde_el_error_del_final_de_una_linea_larga() -> None:
     got = TraceLogs(FakeLoki([(int(AT * NS), raw)]), lambda s: s).around("back-owner", AT)
     text = got["lines"][0]["text"]
     assert text.endswith("error=Unexpected end") and "totals?…" in text and len(text) <= 400
+
+
+def test_suma_la_pista_de_los_errores_conocidos() -> None:
+    raw = "error [customRequest] target=http://x/api/totals error=Unexpected end of JSON input"
+    got = TraceLogs(FakeLoki([(int(AT * NS), raw)]), lambda s: s).around("back-owner", AT)
+    assert "sin cuerpo" in got["lines"][0]["hint"]
