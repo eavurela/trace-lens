@@ -268,6 +268,7 @@ def test_servicio_suma_patron_deploy_y_codigo():
     assert any(w == "handler" for w, _ in code_calls)
     assert ch["gaps"] == []
     assert {g["about"] for g in ch["guide"]} >= {"server", "signals"}, "la guía viaja con la cadena"
+    assert len(ch["signature"]["key"]) == 16, "y la firma de la falla"
 
 
 def test_si_una_fuente_falla_la_cadena_sale_igual():

@@ -25,6 +25,7 @@ from trace_lens.call_history import SearchBody, call_history, history_signal
 from trace_lens.chain import build_chain, parse_spans, signals
 from trace_lens.explain import Deploy
 from trace_lens.guide import guide_for
+from trace_lens.signature import signature_of
 
 log = logging.getLogger("trace_lens.chain")
 
@@ -252,6 +253,8 @@ class ChainService:
         ch["gaps"] = gaps
         # Cómo leer esta cadena: viaja con ella, así un dato nuevo no obliga a cambiar el prompt del panel.
         ch["guide"] = guide_for(ch)
+        # Qué falla es, sin los datos del pedido: el panel la usa para no investigar dos veces lo mismo.
+        ch["signature"] = signature_of(ch)
         return ch
 
     def _history(self, ch: dict[str, Any], sigs: list[dict[str, str]]) -> None:
