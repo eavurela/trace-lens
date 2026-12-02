@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from typing import Any
 
+from trace_lens.call_history import SearchBody, call_history, history_signal
 from trace_lens.chain import build_chain, parse_spans, signals
 from trace_lens.explain import Deploy
 from trace_lens.guide import guide_for
@@ -198,8 +199,10 @@ class ChainService:
         store: Any,
         code: CodeGet | None = None,
         describe: Callable[[str, float | None], dict[str, Any]] | None = None,
+        search: SearchBody | None = None,
     ) -> None:
         self._describe = describe
+        self._search = search
         self._trace = trace
         self._query = query
         self._deploys = deploys
@@ -241,6 +244,7 @@ class ChainService:
                     }
                 )
         ch["signals"] = sigs
+        self._history(ch, sigs)
         self._entities(ch, gaps)
         if with_code and self._code is not None:
             ch["code"] = self._code_of(ch, gaps)
@@ -248,6 +252,26 @@ class ChainService:
         # Cómo leer esta cadena: viaja con ella, así un dato nuevo no obliga a cambiar el prompt del panel.
         ch["guide"] = guide_for(ch)
         return ch
+
+    def _history(self, ch: dict[str, Any], sigs: list[dict[str, str]]) -> None:
+        """La llamada donde nace el error, en otras trazas de la última media hora: ¿falla siempre o a veces?"""
+        if self._search is None:
+            return
+        failing = [
+            c
+            for c in ch["calls"] + (ch.get("origin_calls") or [])
+            if c.get("callee") and (c["error"] or (c.get("status_code") or 0) >= 400)
+        ]
+        if not failing:
+            return
+        call = failing[-1] if any(c in ch["calls"] for c in failing) else failing[0]
+        h = call_history(self._search, call, ch["at"])
+        if h is None:
+            return
+        ch["call_history"] = {"caller": call["caller"], "callee": call["callee"], "method": call.get("method"), **h}
+        sig = history_signal(h, call)
+        if sig:
+            sigs.append(sig)
 
     def _entities(self, ch: dict[str, Any], gaps: list[str]) -> None:
         """Lo que se llamó y no es un servicio de la traza (una IP, un host): qué es y cómo estaba (10.0.41.55 →

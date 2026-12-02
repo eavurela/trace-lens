@@ -31,3 +31,14 @@ def test_solo_lo_que_viene() -> None:
 
 def test_sin_cadena_no_hay_guia() -> None:
     assert guide_for({"found": False}) == []
+
+
+def test_efecto_historial_y_credencial() -> None:
+    chain = {
+        "found": True,
+        "steps": [{"status_code": 200}],
+        "calls": [{"status_code": 401}],
+        "call_history": {"failed": 3, "ok": 0},
+    }
+    assert {"efecto", "historial", "credencial"} <= _ids(chain)
+    assert "efecto" not in _ids({"found": True, "steps": [{"status_code": 502}], "calls": []})

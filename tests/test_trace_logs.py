@@ -77,3 +77,14 @@ def test_suma_la_pista_de_los_errores_conocidos() -> None:
     raw = "error [customRequest] target=http://x/api/totals error=Unexpected end of JSON input"
     got = TraceLogs(FakeLoki([(int(AT * NS), raw)]), lambda s: s).around("back-owner", AT)
     assert "sin cuerpo" in got["lines"][0]["hint"]
+
+
+def test_descarta_lineas_de_acceso_que_anduvieron() -> None:
+    rows = [
+        (int(AT * NS), "[debug] 200 GET /api/event?status=error message OK"),
+        (int(AT * NS) + 1, "[error] 500 GET /api/event message Internal"),
+        (int(AT * NS) + 2, f"[debug] 200 GET /api/x?trace={TRACE} message OK"),
+    ]
+    got = TraceLogs(FakeLoki(rows), lambda s: s).around("ms-events", AT, trace_id=TRACE)
+    texts = [line["text"] for line in got["lines"]]
+    assert texts == ["[error] 500 GET /api/event message Internal", f"[debug] 200 GET /api/x?trace={TRACE} message OK"]

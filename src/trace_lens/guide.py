@@ -25,8 +25,25 @@ def _signal(*kinds: str) -> Callable[[Chain], bool]:
     return lambda c: any(s.get("kind") in kinds for s in c.get("signals") or [])
 
 
+def _entry_ok(c: Chain) -> bool:
+    first = (c.get("steps") or [{}])[0]
+    code = first.get("status_code")
+    return isinstance(code, int) and code < 400
+
+
+def _auth_reject(c: Chain) -> bool:
+    calls = (c.get("calls") or []) + (c.get("origin_calls") or [])
+    return any((x.get("status_code") or 0) in (401, 403) for x in calls)
+
+
 #: (id, cuándo aplica, texto). El orden es el de lectura.
 GUIDE: list[tuple[str, Callable[[Chain], bool], str]] = [
+    (
+        "efecto",
+        _entry_ok,
+        "El pedido de entrada (el primer paso) respondió bien: el error no le llegó al usuario. Decilo primero y "
+        "después evaluá si igual cuesta algo (rendimiento, datos que quedan mal, ruido en el monitoreo).",
+    ),
     (
         "server",
         lambda c: True,
@@ -62,6 +79,20 @@ GUIDE: list[tuple[str, Callable[[Chain], bool], str]] = [
         "es el nombre del destino en las trazas (puede no ser el del host).",
     ),
     (
+        "historial",
+        _has("call_history"),
+        "call_history es la misma llamada (quién, a qué destino, con qué método) en otras trazas de la última "
+        "media hora, una muestra: si falló siempre y ninguna anduvo, es credencial, configuración, ruta o destino "
+        "caído, no el dato de este pedido; si a veces anda, es el dato o el momento.",
+    ),
+    (
+        "credencial",
+        _auth_reject,
+        "Un 401/403 puede ser esperable. Separá: credencial del usuario (token o sesión vencidos: esperable, no es "
+        "un bug salvo que el código lo maneje mal), credencial o clave del servicio (falla siempre: mirá "
+        "call_history) o una ruta que exige otra credencial (mirá call_routes).",
+    ),
+    (
         "patterns_reached",
         lambda c: any("calls" in p and "client_calls" not in p for p in c.get("patterns") or []),
         "patterns, cuando el pedido llegó: calls son las llamadas de A a B en la ventana, failed las que fallaron "
@@ -85,7 +116,9 @@ GUIDE: list[tuple[str, Callable[[Chain], bool], str]] = [
         "signals",
         lambda c: True,
         "Las señales (signals) ya resumen estos datos: si una señal y tu lectura de los números no coinciden, "
-        "creele a la señal. Las pistas (hint) de los logs y de los errores conocidos son pistas, no veredictos.",
+        "creele a la señal. Las pistas (hint) de los logs y de los errores conocidos son pistas, no veredictos. "
+        "Si un valor te parece raro (un tag, un nombre cortado, un código) y no viste el código que lo arma, no lo "
+        "declares bug: puede ser una convención; decí que no lo viste.",
     ),
 ]
 

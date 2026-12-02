@@ -22,6 +22,9 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _LEVELS = "error|warn|exception|fatal|unhandled|reject|traceback|panic"
 #: Query strings largas (filtros, ids): se acortan para que el mensaje de error del final no quede afuera.
 _LONG_QUERY = re.compile(r"\?[^\s]{40,}")
+#: Líneas de acceso que anduvieron (`200 GET /api/x?... message OK`): pasan el filtro si la query dice "error",
+#: pero son ruido.
+_ACCESS_OK = re.compile(r"(?<!\d)[23]\d\d (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) ")
 
 QueryRange = Callable[[str, int, int, int], list[tuple[int, str]]]
 
@@ -61,6 +64,8 @@ class TraceLogs:
         rows = self._query(logql(job, env, trace_id), int((at - before) * NS), int((at + after) * NS), FETCH_LIMIT)
         grouped: dict[str, dict[str, Any]] = {}
         for ts, raw in sorted(rows):
+            if _ACCESS_OK.search(raw) and not (trace_id and trace_id in raw):
+                continue
             text = clip(scrub(_LONG_QUERY.sub("?…", " ".join(_ANSI.sub("", raw).split())), 10_000))
             if text in grouped:
                 grouped[text]["count"] += 1
