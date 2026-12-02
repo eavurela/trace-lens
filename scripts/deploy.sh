@@ -43,6 +43,7 @@ docker run -d --name trace-lens \
   -e MONGO_SOURCE_OVERRIDES="$MONGO_SOURCE_OVERRIDES" \
   -e VPN_LENS_URL="${VPN_LENS_URL:-http://vpn-lens:7400}" \
   -e CODE_LENS_URL="${CODE_LENS_URL:-http://code-lens:7600}" \
+  -e LOKI_URL="${LOKI_URL:-http://lazy-loki.internal-utn.org:3100}" \
   -e POLL_SECONDS="$POLL_SECONDS" \
   -e ANATOMY_SECONDS="$ANATOMY_SECONDS" \
   "${env_file[@]}" \
