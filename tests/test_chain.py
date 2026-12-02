@@ -455,7 +455,9 @@ def _partner(extra_same_route_ok: int = 0):
                         )
                     ]
                     + calls,
-                )
+                ),
+                # Las que llegan las atiende un servicio que en las trazas se llama distinto que su host.
+                resource("back-partners", [span(90, 14, "GET /public-api/ui-comp/participation/:id", "SERVER")]),
             ]
         }
     }
@@ -465,6 +467,8 @@ def test_rutas_al_mismo_destino_separa_ruta_rota_de_credencial() -> None:
     chain = build_chain(parse_spans(_partner()))
     routes = chain["call_routes"][0]
     assert (routes["caller"], routes["callee"]) == ("ms-partner", "ms-back-partners")
+    assert routes["service"] == "back-partners"
+    assert "back-partners" in chain["services"], "el destino entra al alcance con su nombre de las trazas"
     by = {(r["method"], r["path"]): r["codes"] for r in routes["routes"]}
     assert by[("GET", "/api/participation")] == {"401": 3}
     assert by[("GET", "/public-api/ui-comp/participation/{id}")] == {"200": 5}, "los ids van como {id}"

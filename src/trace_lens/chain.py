@@ -411,7 +411,9 @@ def _route_key(s: Span) -> tuple[str, str, str] | None:
     return host_service(host), method, masked_path(templatize(path or "/")[0])
 
 
-def call_routes(spans: list[Span], failing: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def call_routes(
+    spans: list[Span], failing: list[dict[str, Any]], children: dict[str, list[Span]] | None = None
+) -> list[dict[str, Any]]:
     """Para cada destino de una llamada que falló: todas las llamadas del mismo servicio a ese destino en la
     traza, por ruta y código. Separa "esa ruta falla siempre" de "falla el servicio o la credencial" y de
     "la misma ruta a veces anda" (dato o momento)."""
@@ -419,10 +421,14 @@ def call_routes(spans: list[Span], failing: list[dict[str, Any]]) -> list[dict[s
     out: list[dict[str, Any]] = []
     for caller, callee in pairs:
         counts: dict[tuple[str, str], dict[str, int]] = {}
+        served_by: dict[str, int] = {}
         for s in spans:
             key = _route_key(s) if s.service == caller else None
             if key is None or key[0] != callee:
                 continue
+            for c in (children or {}).get(s.span_id, []):
+                if c.kind == "server":
+                    served_by[c.service] = served_by.get(c.service, 0) + 1
             code = str(_status_code(s.attrs) or ("error" if s.error else "ok"))
             codes = counts.setdefault((key[1], key[2]), {})
             codes[code] = codes.get(code, 0) + 1
@@ -431,7 +437,11 @@ def call_routes(spans: list[Span], failing: list[dict[str, Any]]) -> list[dict[s
             for (m, p), c in sorted(counts.items(), key=lambda kv: -sum(kv[1].values()))
         ]
         if routes:
-            out.append({"caller": caller, "callee": callee, "routes": routes[:MAX_ROUTES]})
+            group: dict[str, Any] = {"caller": caller, "callee": callee, "routes": routes[:MAX_ROUTES]}
+            if served_by:
+                # El nombre del servicio en las trazas (back-partners) puede no ser el del host (ms-back-partners).
+                group["service"] = max(served_by, key=lambda k: served_by[k])
+            out.append(group)
     return out
 
 
@@ -472,6 +482,9 @@ def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]
         if st.get("calls")
     ]
     below = origin_calls(by_id[origin["span_id"]], children, {s.span_id for s in kept})
+    routes = call_routes(
+        spans, [c for c in calls + below if c["error"] or (c.get("status_code") or 0) >= 400], children
+    )
     return {
         "found": True,
         "target_span": target.span_id,
@@ -479,14 +492,16 @@ def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]
         "at": target.start,
         # Solo los llamados con spans propios: un host o una IP sin trazas no es un servicio con código.
         "services": list(
-            dict.fromkeys([st["service"] for st in steps] + [c["callee"] for c in below if "callee_endpoint" in c])
+            dict.fromkeys(
+                [st["service"] for st in steps]
+                + [c["callee"] for c in below if "callee_endpoint" in c]
+                + [g["service"] for g in routes if g.get("service")]
+            )
         ),
         "steps": steps,
         "calls": calls,
         "origin_calls": below,
-        "call_routes": call_routes(
-            spans, [c for c in calls + below if c["error"] or (c.get("status_code") or 0) >= 400]
-        ),
+        "call_routes": routes,
         "spans": len(spans),
     }
 
