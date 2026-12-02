@@ -24,7 +24,7 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from trace_lens.examine import mask, masked_path
+from trace_lens.examine import mask, masked_path, templatize
 
 #: Pasos como máximo en el camino (una traza puede tener miles de spans).
 MAX_STEPS = 16
@@ -395,6 +395,46 @@ def origin_calls(origin: Span, children: dict[str, list[Span]], skip: set[str]) 
     return out
 
 
+#: Rutas por destino que se muestran para comparar una llamada que falló con las demás al mismo servicio.
+MAX_ROUTES = 8
+
+
+def _route_key(s: Span) -> tuple[str, str, str] | None:
+    """(destino, método, ruta con ids como {id}) de un span de cliente HTTP; None si no lo es."""
+    a = s.attrs
+    full = a.get("url.full") or a.get("http.url") or ""
+    host = a.get("server.address") or a.get("net.peer.name") or urllib.parse.urlsplit(full).hostname or ""
+    method = a.get("http.request.method") or a.get("http.method") or ""
+    if s.kind != "client" or not host or not method:
+        return None
+    path = urllib.parse.urlsplit(full).path if full else a.get("url.path") or a.get("http.target", "").split("?")[0]
+    return host_service(host), method, masked_path(templatize(path or "/")[0])
+
+
+def call_routes(spans: list[Span], failing: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Para cada destino de una llamada que falló: todas las llamadas del mismo servicio a ese destino en la
+    traza, por ruta y código. Separa "esa ruta falla siempre" de "falla el servicio o la credencial" y de
+    "la misma ruta a veces anda" (dato o momento)."""
+    pairs = list(dict.fromkeys((c["caller"], c["callee"]) for c in failing))
+    out: list[dict[str, Any]] = []
+    for caller, callee in pairs:
+        counts: dict[tuple[str, str], dict[str, int]] = {}
+        for s in spans:
+            key = _route_key(s) if s.service == caller else None
+            if key is None or key[0] != callee:
+                continue
+            code = str(_status_code(s.attrs) or ("error" if s.error else "ok"))
+            codes = counts.setdefault((key[1], key[2]), {})
+            codes[code] = codes.get(code, 0) + 1
+        routes = [
+            {"method": m, "path": p, "count": sum(c.values()), "codes": c}
+            for (m, p), c in sorted(counts.items(), key=lambda kv: -sum(kv[1].values()))
+        ]
+        if routes:
+            out.append({"caller": caller, "callee": callee, "routes": routes[:MAX_ROUTES]})
+    return out
+
+
 def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]:
     by_id = {s.span_id: s for s in spans}
     target = pick_target(spans, span_id)
@@ -444,6 +484,9 @@ def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]
         "steps": steps,
         "calls": calls,
         "origin_calls": below,
+        "call_routes": call_routes(
+            spans, [c for c in calls + below if c["error"] or (c.get("status_code") or 0) >= 400]
+        ),
         "spans": len(spans),
     }
 
@@ -533,6 +576,7 @@ def signals(chain: dict[str, Any]) -> list[dict[str, str]]:
                 "no cumple lo que espera (datos, permisos o ruta).",
             )
     _origin_call_signals(chain, add)
+    _route_signals(chain, add)
     for st in chain["steps"]:
         texts = [st.get("message", "")] + [e.get("message", "") for e in st.get("exceptions", [])]
         for pattern, hint in KNOWN_ERRORS:
@@ -577,3 +621,54 @@ def _origin_call_signals(chain: dict[str, Any], add: Any) -> None:
             f"{origin['service']} devolvió {code}, pero todo lo que llamó respondió bien ({done}): el error nace en "
             f"{origin['service']} después de recibir las respuestas (al procesarlas o armar la suya), no en {callees}.",
         )
+
+
+def _failed(code: str) -> bool:
+    return code == "error" or (code.isdigit() and int(code) >= 400)
+
+
+def _route_signals(chain: dict[str, Any], add: Any) -> None:
+    """Compara la ruta que falló con las demás llamadas al mismo destino dentro de la traza."""
+    failing = [
+        c for c in chain["calls"] + chain.get("origin_calls", []) if c["error"] or (c.get("status_code") or 0) >= 400
+    ]
+    for group in chain.get("call_routes") or []:
+        for call in [c for c in failing if (c["caller"], c["callee"]) == (group["caller"], group["callee"])][:1]:
+            key = _route_key_of_call(call)
+            mine = next((r for r in group["routes"] if (r["method"], r["path"]) == key), None)
+            if mine is None:
+                continue
+            bad = sum(n for code, n in mine["codes"].items() if _failed(code))
+            good = mine["count"] - bad
+            others = [r for r in group["routes"] if r is not mine]
+            others_ok = [r for r in others if not any(_failed(c) for c in r["codes"])]
+            name = f"{mine['method']} {mine['path']}"
+            codes = "/".join(c for c in mine["codes"] if _failed(c))
+            if good == 0 and others and len(others_ok) == len(others):
+                listed = ", ".join(
+                    f"{r['method']} {r['path']} {r['count']} × {'/'.join(r['codes'])}" for r in others_ok[:4]
+                )
+                add(
+                    "ruta",
+                    f"De las llamadas de {group['caller']} a {group['callee']} en esta traza, {name} falló las "
+                    f"{bad} veces ({codes}) y las otras rutas al mismo servicio anduvieron ({listed}): falla esa "
+                    "ruta siempre (permiso, credencial o forma del pedido que exige esa ruta), no el servicio ni la "
+                    "conexión en general.",
+                )
+            elif good > 0 and bad > 0:
+                add(
+                    "ruta",
+                    f"En esta traza {group['caller']} llamó {mine['count']} veces a {group['callee']} {name}: anduvo "
+                    f"{good} y falló {bad} ({codes}). La misma ruta a veces anda: depende del dato o del momento.",
+                )
+            elif good == 0 and not others_ok and bad > 1:
+                add(
+                    "ruta",
+                    f"Todas las llamadas de {group['caller']} a {group['callee']} en esta traza fallaron "
+                    f"({name}: {bad}): falla el destino o lo que {group['caller']} manda en todas.",
+                )
+
+
+def _route_key_of_call(call: dict[str, Any]) -> tuple[str, str]:
+    path = (call.get("target") or "/").split("?")[0]
+    return call.get("method", ""), masked_path(templatize(path)[0])

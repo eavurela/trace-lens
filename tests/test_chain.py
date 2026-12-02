@@ -399,3 +399,80 @@ def test_si_el_error_nace_en_un_servidor_muestra_lo_que_llamo_aunque_haya_andado
 def test_sin_llamadas_debajo_no_agrega_nada() -> None:
     chain = build_chain(parse_spans(BODY))
     assert chain["origin_calls"] == []
+
+
+# El caso de ms-partner: en una traza enorme, GET /api/participation a ms-back-partners falla siempre (401) y las
+# llamadas al mismo servicio por /public-api/ui-comp/... andan. Falla esa ruta, no la credencial en general.
+def _partner(extra_same_route_ok: int = 0):
+    calls = []
+    n = 10
+    for i in range(3):
+        n += 1
+        calls.append(
+            span(
+                n,
+                1,
+                "GET",
+                "CLIENT",
+                error=True,
+                start=0.1 + i / 100,
+                attrs={
+                    "http.request.method": "GET",
+                    "http.response.status_code": 401,
+                    "url.full": f"http://ms-back-partners.prod.internal-utn.org/api/participation?skip={i}",
+                },
+            )
+        )
+    for i in range(5 + extra_same_route_ok):
+        n += 1
+        path = "/api/participation" if i >= 5 else f"/public-api/ui-comp/participation/{1000 + i}"
+        calls.append(
+            span(
+                n,
+                1,
+                "GET",
+                "CLIENT",
+                start=0.2 + i / 100,
+                attrs={
+                    "http.request.method": "GET",
+                    "http.response.status_code": 200,
+                    "url.full": f"http://ms-back-partners.prod.internal-utn.org{path}?a=1",
+                },
+            )
+        )
+    return {
+        "trace": {
+            "resourceSpans": [
+                resource(
+                    "ms-partner",
+                    [
+                        span(
+                            1,
+                            None,
+                            "POST /public-api/partner/events",
+                            "SERVER",
+                            attrs={"http.response.status_code": 200},
+                        )
+                    ]
+                    + calls,
+                )
+            ]
+        }
+    }
+
+
+def test_rutas_al_mismo_destino_separa_ruta_rota_de_credencial() -> None:
+    chain = build_chain(parse_spans(_partner()))
+    routes = chain["call_routes"][0]
+    assert (routes["caller"], routes["callee"]) == ("ms-partner", "ms-back-partners")
+    by = {(r["method"], r["path"]): r["codes"] for r in routes["routes"]}
+    assert by[("GET", "/api/participation")] == {"401": 3}
+    assert by[("GET", "/public-api/ui-comp/participation/{id}")] == {"200": 5}, "los ids van como {id}"
+    texts = " ".join(s["text"] for s in signals(chain))
+    assert "falló las 3 veces" in texts and "las otras rutas" in texts
+
+
+def test_misma_ruta_que_a_veces_anda_es_dato_o_momento() -> None:
+    chain = build_chain(parse_spans(_partner(extra_same_route_ok=4)))
+    texts = " ".join(s["text"] for s in signals(chain))
+    assert "anduvo 4 y falló 3" in texts
