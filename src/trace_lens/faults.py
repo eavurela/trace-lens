@@ -80,7 +80,7 @@ def risk_of(chain: dict[str, Any]) -> dict[str, Any]:
     if _SENSITIVE.search(targets) or any(_SENSITIVE.search(s) for s in chain.get("services") or []):
         score += 1
         reasons.append("toca pagos o datos (cobros, deudas, inscripciones, borrados)")
-    level = "alta" if score >= 4 else "media" if score >= 2 else "baja"
+    level = "alta" if score >= 3 else "media" if score >= 2 else "baja"
     return {"level": level, "score": score, "reasons": reasons}
 
 
