@@ -377,6 +377,7 @@ def origin_calls(origin: Span, children: dict[str, list[Span]], skip: set[str]) 
         callee = next((c for c in children.get(s.span_id, []) if c.kind == "server"), None)
         call: dict[str, Any] = {
             "span_id": st["span_id"],
+            "name": st["name"],
             "caller": st["service"],
             "callee": callee.service if callee is not None else st["calls"],
             "host": st.get("host", ""),
@@ -471,6 +472,7 @@ def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]
     calls = [
         {
             "span_id": st["span_id"],
+            "name": st["name"],
             "caller": st["service"],
             "callee": st["calls"],
             "host": st.get("host", ""),

@@ -50,6 +50,9 @@ def history_query(call: dict[str, Any], *, error: bool) -> str:
     if method:
         where.append(f'(span.http.request.method="{method}" || span.http.method="{method}")')
     path = path_regex(call.get("target") or "")
+    if not method and not path and call.get("name"):
+        # Sin HTTP (una base, una cola): la misma operación, no todo lo que va a ese host.
+        where.append(f'name="{_q(call["name"])}"')
     if path:
         # La misma ruta, venga en url.full, url.path o http.target/http.url (según la versión de la instrumentación).
         p = _q(path)
@@ -94,7 +97,7 @@ def call_history(search: SearchBody, call: dict[str, Any], at: float) -> dict[st
 def history_signal(h: dict[str, Any] | None, call: dict[str, Any]) -> dict[str, str] | None:
     if not h or h["failed"] + h["ok"] == 0:
         return None
-    route = (call.get("target") or "").split("?", 1)[0]
+    route = (call.get("target") or "").split("?", 1)[0] or ("" if call.get("method") else call.get("name") or "")
     what = f"{call['caller']} → {call['callee']} {call.get('method') or ''} {route}".rstrip()
     window = f"en los últimos {h['window_min']} min"
     if h["ok"] == 0 and h["failed"] >= 2:

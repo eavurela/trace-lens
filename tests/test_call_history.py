@@ -67,3 +67,10 @@ def test_sin_datos_o_tempo_caido_no_dice_nada() -> None:
         raise OSError("tempo")
 
     assert call_history(boom, CALL, AT) is None
+
+
+def test_sin_http_compara_la_misma_operacion() -> None:
+    mongo = {"caller": "ms-payments", "callee": "10.0.4.200", "host": "10.0.4.200", "name": "create $cmd"}
+    q = history_query(mongo, error=False)
+    assert 'name="create $cmd"' in q and "http" not in q.split("&& (span.server")[0]
+    assert '&& name="' not in history_query({**CALL, "name": "GET"}, error=True), "con HTTP alcanza método y ruta"
