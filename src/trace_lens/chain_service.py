@@ -23,6 +23,7 @@ from typing import Any
 
 from trace_lens.chain import build_chain, parse_spans, signals
 from trace_lens.explain import Deploy
+from trace_lens.guide import guide_for
 
 log = logging.getLogger("trace_lens.chain")
 
@@ -244,6 +245,8 @@ class ChainService:
         if with_code and self._code is not None:
             ch["code"] = self._code_of(ch, gaps)
         ch["gaps"] = gaps
+        # Cómo leer esta cadena: viaja con ella, así un dato nuevo no obliga a cambiar el prompt del panel.
+        ch["guide"] = guide_for(ch)
         return ch
 
     def _entities(self, ch: dict[str, Any], gaps: list[str]) -> None:

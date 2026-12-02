@@ -267,6 +267,7 @@ def test_servicio_suma_patron_deploy_y_codigo():
     assert frames[0]["service"] == "ms-learningproposal" and frames[0]["line"] == 69
     assert any(w == "handler" for w, _ in code_calls)
     assert ch["gaps"] == []
+    assert {g["about"] for g in ch["guide"]} >= {"server", "signals"}, "la guía viaja con la cadena"
 
 
 def test_si_una_fuente_falla_la_cadena_sale_igual():
