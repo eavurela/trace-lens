@@ -63,3 +63,11 @@ def test_tope_de_lineas() -> None:
     rows = [(int((AT + i / 100) * NS), f"error número {i}") for i in range(80)]
     got = TraceLogs(FakeLoki(rows), lambda s: s).around("back-owner", AT, limit=30)
     assert len(got["lines"]) == 30 and got["truncated"] is True
+
+
+def test_no_pierde_el_error_del_final_de_una_linea_larga() -> None:
+    qs = "&".join(f"types-of-learning-proposal={i}" for i in range(40))
+    raw = f"error [customRequest] target=http://ms-participation/api/totals?{qs} " + "x" * 600 + " error=Unexpected end"
+    got = TraceLogs(FakeLoki([(int(AT * NS), raw)]), lambda s: s).around("back-owner", AT)
+    text = got["lines"][0]["text"]
+    assert text.endswith("error=Unexpected end") and "totals?…" in text and len(text) <= 400

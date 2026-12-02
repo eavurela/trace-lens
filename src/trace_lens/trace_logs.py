@@ -20,8 +20,18 @@ LINE_CHARS = 400
 JOB_RE = re.compile(r"^[\w.@-]{1,120}$")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _LEVELS = "error|warn|exception|fatal|unhandled|reject|traceback|panic"
+#: Query strings largas (filtros, ids): se acortan para que el mensaje de error del final no quede afuera.
+_LONG_QUERY = re.compile(r"\?[^\s]{40,}")
 
 QueryRange = Callable[[str, int, int, int], list[tuple[int, str]]]
+
+
+def clip(text: str, limit: int = LINE_CHARS) -> str:
+    """Recorta el medio, no el final: el error suele estar al final de la línea."""
+    if len(text) <= limit:
+        return text
+    head = limit * 2 // 3
+    return text[:head] + " … " + text[-(limit - head - 3) :]
 
 
 def logql(job: str, env: str, trace_id: str | None = None) -> str:
@@ -51,7 +61,7 @@ class TraceLogs:
         rows = self._query(logql(job, env, trace_id), int((at - before) * NS), int((at + after) * NS), FETCH_LIMIT)
         grouped: dict[str, dict[str, Any]] = {}
         for ts, raw in sorted(rows):
-            text = scrub(" ".join(_ANSI.sub("", raw).split()), LINE_CHARS)
+            text = clip(scrub(_LONG_QUERY.sub("?…", " ".join(_ANSI.sub("", raw).split())), 10_000))
             if text in grouped:
                 grouped[text]["count"] += 1
                 continue
