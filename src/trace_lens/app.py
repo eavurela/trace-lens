@@ -32,6 +32,7 @@ from trace_lens.impact import deploy_impact
 from trace_lens.mongo_origin import OriginResolver
 from trace_lens.mongo_slow import MongoSlowService, parse_overrides
 from trace_lens.store import Store
+from trace_lens.trace_logs import TraceLogs, loki_query_range
 
 log = logging.getLogger("trace_lens")
 DAY = 86400
@@ -52,9 +53,7 @@ class Runner:
         self._s = settings
         self.tempo = TempoClient(settings.tempo_url, settings.tempo_host_header)
         self.ecs_names = EcsNames(lambda: _ecs_service_names(settings.stack_lens_url))
-        self.deploys = Deploys(
-            settings.lazy_url, settings.lazy_token, settings.stack_lens_url, ecs_name=self.ecs_names
-        )
+        self.deploys = Deploys(settings.lazy_url, settings.lazy_token, settings.stack_lens_url, ecs_name=self.ecs_names)
         self.prom = PromClient(settings.prometheus_url)
         self._engine = Engine(
             store, self.prom, self.tempo, self.deploys, settings, baseline=Baseline(settings.db_path, self.prom.query)
@@ -256,6 +255,30 @@ def _code_get(settings: Settings) -> Callable[[str, dict[str, Any]], Any] | None
     return get
 
 
+def _trace_logs(settings: Settings) -> TraceLogs | None:
+    """Logs alrededor de una traza. El job de Loki es el id del servicio en Lazy: para uno renombrado en las
+    trazas (front-juliav2 = front-juliajs) lo dice stack-lens `/lazy/repos` (guardado 10 min)."""
+    if not settings.loki_url:
+        return None
+    cache: dict[str, Any] = {"at": 0.0, "map": {}}
+    lock = threading.Lock()
+
+    def job_of(service: str) -> str | None:
+        if not settings.stack_lens_url:
+            return None
+        with lock:
+            if time.monotonic() - cache["at"] > 600:
+                try:
+                    services = get_json(f"{settings.stack_lens_url}/lazy/repos", timeout=30).get("services") or {}
+                    cache["map"] = {k: v.get("service_id") for k, v in services.items() if isinstance(v, dict)}
+                except (OSError, ValueError, AttributeError):
+                    pass  # stack-lens caído: queda lo último (o el nombre tal cual)
+                cache["at"] = time.monotonic()
+            return cache["map"].get(service)
+
+    return TraceLogs(loki_query_range(get_json, settings.loki_url, settings.loki_tenant), job_of)
+
+
 def _stack_get(settings: Settings) -> Callable[[str, dict[str, Any]], Any] | None:
     """Lecturas de stack-lens para la pantalla de Clusters (la vista de nodos tarda ~10 s)."""
     if not settings.stack_lens_url:
@@ -268,9 +291,7 @@ def _stack_get(settings: Settings) -> Callable[[str, dict[str, Any]], Any] | Non
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s"
-    )
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = settings_from_env()
     store = Store(settings.db_path)
     runner = Runner(store, settings)
@@ -279,9 +300,7 @@ def main() -> None:
         create_app(
             store,
             runner.status,
-            lambda svc, ep, kind, start, end, limit: run_examine(
-                runner.tempo, svc, ep, kind, start, end, limit
-            ),
+            lambda svc, ep, kind, start, end, limit: run_examine(runner.tempo, svc, ep, kind, start, end, limit),
             lambda svc, start, end: service_context(
                 runner.deploys, settings.stack_lens_url, svc, start, end, runner.ecs_names
             ),
@@ -296,6 +315,7 @@ def main() -> None:
             _stack_get(settings),
             _chainer(settings, runner, store),
             _code_get(settings),
+            _trace_logs(settings),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),

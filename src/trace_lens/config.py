@@ -27,6 +27,9 @@ class Settings:
     vpn_lens_url: str = ""
     #: code-lens: el código de los servicios (handler, líneas de un frame) para la cadena de una falla.
     code_lens_url: str = ""
+    #: lazy-loki para los logs alrededor de una traza (Investigar con IA); tenant de los servicios.
+    loki_url: str = ""
+    loki_tenant: str = "utnba"
     lazy_url: str = ""
     lazy_token: str = ""
     db_path: str = "/data/trace-lens.db"
@@ -73,6 +76,8 @@ def settings_from_env() -> Settings:
         vpn_nat_ips=env("VPN_NAT_IPS", "10.0.11.95"),
         vpn_lens_url=env("VPN_LENS_URL").rstrip("/"),
         code_lens_url=env("CODE_LENS_URL").rstrip("/"),
+        loki_url=env("LOKI_URL").rstrip("/"),
+        loki_tenant=env("LOKI_TENANT", "utnba"),
         lazy_url=env("LAZY_URL").rstrip("/"),
         lazy_token=env("LAZY_TOKEN"),
         db_path=env("TRACE_LENS_DB", "/data/trace-lens.db"),

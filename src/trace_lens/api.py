@@ -84,6 +84,7 @@ def create_app(
     stack_get: StackGet | None = None,
     chainer: Any | None = None,
     code_get: Callable[[str, dict[str, Any]], Any] | None = None,
+    logs: Any | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -149,6 +150,33 @@ def create_app(
     def code_resolve(service: Annotated[str, Query(pattern=CODE_NAME)]) -> Any:
         """El repo de un servicio (code-lens `/resolve`)."""
         return code_lens("resolve", {"service": service})
+
+    @app.get("/logs")
+    def service_logs(
+        service: Annotated[str, Query(pattern=CODE_NAME)],
+        at: Annotated[float, Query(gt=1_000_000_000)],
+        before: Annotated[float, Query(ge=0, le=60)] = 5,
+        after: Annotated[float, Query(ge=0, le=60)] = 10,
+        trace_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F]{32}$")] = None,
+        env: Annotated[str, Query(pattern=r"^(prod|stage|dev)$")] = "prod",
+        limit: Annotated[int, Query(ge=1, le=60)] = 40,
+    ) -> dict[str, Any]:
+        """Errores y avisos de un servicio alrededor de un momento (lazy-loki), y las líneas que nombran la traza.
+        Ventana de segundos, sin colores ni datos sensibles, repetidas agrupadas. Para \"Investigar con IA\"."""
+        if logs is None:
+            raise HTTPException(503, "Loki no está configurado (LOKI_URL)")
+        try:
+            return logs.around(
+                service,
+                at,
+                before=before,
+                after=after,
+                trace_id=trace_id.lower() if trace_id else None,
+                env=env,
+                limit=limit,
+            )
+        except OSError as exc:
+            raise HTTPException(502, f"Loki no respondió: {type(exc).__name__}") from exc
 
     @app.get("/traces/{trace_id}/chain")
     def trace_chain(
