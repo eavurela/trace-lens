@@ -532,6 +532,14 @@ KNOWN_ERRORS: list[tuple[re.Pattern[str], str]] = [
         "argumento, spread de un array vacío, 204) o se cortó. Mirá qué devuelve su handler cuando no hay datos: "
         "si depende del dato, reintentar no lo arregla.",
     ),
+    (
+        re.compile(r"openapi\.validation|request/(body|query|params)\S* must", re.I),
+        "Lo rechazó la validación OpenAPI (express-openapi-validator) contra el spec del servicio, antes del "
+        "handler: buscá el schema del endpoint en el repo (src/openapi, archivos con el path o el operationId). "
+        "Cada 'must NOT be valid' es una restricción 'not:' (reglas condicionales: buscá 'not:' en los schemas) y "
+        "'must match exactly one schema in oneOf' suele ser consecuencia de ellas. Si el body es un documento "
+        "leído y reenviado entero, un dato viejo que no cumple una regla nueva falla solo al escribir.",
+    ),
     (re.compile(r"E11000 duplicate key", re.I), "Inserción duplicada contra un índice único."),
     (re.compile(r"ECONNREFUSED", re.I), "El destino rechazó la conexión: no estaba escuchando en ese momento."),
     (re.compile(r"ETIMEDOUT|ESOCKETTIMEDOUT|timeout of \d+ms exceeded|timed out", re.I), "Venció el tiempo de espera."),

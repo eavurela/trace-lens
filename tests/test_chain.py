@@ -508,3 +508,11 @@ def test_lo_que_no_es_servicio_se_describe_y_trae_la_consulta() -> None:
         "checks": ["125 conexiones", "CPU 4 %"],
     }
     assert [a for a, _ in seen] == ["10.0.41.55"], "solo lo que no es un servicio de la traza, una vez"
+
+
+def test_pista_de_validacion_openapi() -> None:
+    from trace_lens.chain import KNOWN_ERRORS
+
+    msg = "request/body must NOT be valid, request/body must match exactly one schema in oneOf"
+    hints = [h for pattern, h in KNOWN_ERRORS if pattern.search(msg)]
+    assert len(hints) == 1 and "src/openapi" in hints[0] and "not:" in hints[0]
