@@ -488,16 +488,13 @@ def test_lo_que_no_es_servicio_se_describe_y_trae_la_consulta() -> None:
 
     def describe(address, at):
         seen.append((address, at))
+        # Como describe_entity: la entidad sola.
         return {
-            "entities": [
-                {
-                    "name": "mongo-participation",
-                    "kind": "mongodb",
-                    "status": "ok",
-                    "checks": [{"text": "125 conexiones"}, {"text": "CPU 4 %"}],
-                    "host": {"cpu_pct": 4.0},
-                }
-            ]
+            "name": "mongo-participation",
+            "kind": "mongodb",
+            "status": "ok",
+            "checks": [{"text": "125 conexiones"}, {"text": "CPU 4 %"}],
+            "host": {"cpu_pct": 4.0},
         }
 
     svc = ChainService(lambda t: OWNER, lambda q, time=None: [], lambda *a: [], Store(":memory:"), None, describe)

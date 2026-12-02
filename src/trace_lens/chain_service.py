@@ -260,7 +260,9 @@ class ChainService:
                 if len(done) >= MAX_ENTITIES:
                     continue
                 try:
-                    found = (self._describe(address, ch["at"]).get("entities") or [{}])[0]
+                    got = self._describe(address, ch["at"]) or {}
+                    # describe_entity devuelve la entidad; la ruta /entities, una lista: se aceptan las dos.
+                    found = (got.get("entities") or [{}])[0] if "entities" in got else got
                 except Exception as exc:  # noqa: BLE001 - sin descripción la cadena sigue
                     gaps.append(f"qué es {address}: {type(exc).__name__}")
                     found = {}
