@@ -358,13 +358,21 @@ OWNER = {
                 "ms-participation",
                 [
                     span(
+                        9,
+                        8,
+                        "mongodb.aggregate",
+                        "CLIENT",
+                        attrs={"db.system.name": "mongodb", "net.peer.name": "10.0.41.55"},
+                        start=0.32,
+                    ),
+                    span(
                         8,
                         7,
                         "GET /api/participation-teacher/totals",
                         "SERVER",
                         attrs={"http.response.status_code": 200, "http.route": "/api/participation-teacher/totals"},
                         start=0.31,
-                    )
+                    ),
                 ],
             ),
         ]
@@ -379,11 +387,13 @@ def test_si_el_error_nace_en_un_servidor_muestra_lo_que_llamo_aunque_haya_andado
     assert [(c["callee"], c["status_code"], c["reached"]) for c in below] == [
         ("ms-auth", 200, True),
         ("ms-participation", 200, True),
-    ]
+        ("10.0.41.55", None, False),
+    ], "también los saltos siguientes (la base de ms-participation)"
     assert below[1]["callee_endpoint"] == "GET /api/participation-teacher/totals"
     assert chain["services"] == ["front-owner", "back-owner", "ms-auth", "ms-participation"]
     texts = " ".join(s["text"] for s in signals(chain))
-    assert "después de recibir" in texts and "ms-participation" in texts
+    assert "después de recibir" in texts and "ms-participation 200" in texts
+    assert "10.0.41.55" not in texts, "la señal habla solo de lo que llamó back-owner"
 
 
 def test_sin_llamadas_debajo_no_agrega_nada() -> None:

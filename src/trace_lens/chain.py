@@ -437,7 +437,10 @@ def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]
         "target_span": target.span_id,
         "origin_span": origin["span_id"],
         "at": target.start,
-        "services": list(dict.fromkeys([st["service"] for st in steps] + [c["callee"] for c in below])),
+        # Solo los llamados con spans propios: un host o una IP sin trazas no es un servicio con código.
+        "services": list(
+            dict.fromkeys([st["service"] for st in steps] + [c["callee"] for c in below if "callee_endpoint" in c])
+        ),
         "steps": steps,
         "calls": calls,
         "origin_calls": below,
@@ -559,11 +562,16 @@ def _origin_call_signals(chain: dict[str, Any], add: Any) -> None:
                 f"{c['callee']} rechazó el pedido de {c['caller']} con {code} ({c['method']} {c['target']}): "
                 f"lo que mandó {c['caller']} no cumple lo que espera.",
             )
-    ok = [c for c in below if not c["error"] and (c.get("status_code") or 0) < 400]
+    # Para el veredicto cuentan las llamadas del propio servicio, no las de los saltos siguientes.
+    direct = [c for c in below if c["caller"] == origin["service"]]
+    ok = [c for c in direct if not c["error"] and (c.get("status_code") or 0) < 400]
     code = origin.get("status_code") or 0
-    if origin["error"] and len(ok) == len(below) and code >= 500:
-        done = ", ".join(f"{c['callee']} {c['status_code'] or 'ok'}" for c in below)
-        callees = ", ".join(dict.fromkeys(c["callee"] for c in below))
+    if direct and origin["error"] and len(ok) == len(direct) and code >= 500:
+        codes: dict[str, list[str]] = {}
+        for c in direct:
+            codes.setdefault(c["callee"], []).append(str(c["status_code"] or "ok"))
+        done = ", ".join(f"{name} {'/'.join(dict.fromkeys(cs))}" for name, cs in codes.items())
+        callees = ", ".join(codes)
         add(
             "falla_despues",
             f"{origin['service']} devolvió {code}, pero todo lo que llamó respondió bien ({done}): el error nace en "
