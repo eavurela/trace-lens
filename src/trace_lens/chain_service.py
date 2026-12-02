@@ -246,6 +246,7 @@ class ChainService:
         ch["signals"] = sigs
         self._history(ch, sigs)
         self._entities(ch, gaps)
+        self._caller(ch, gaps)
         if with_code and self._code is not None:
             ch["code"] = self._code_of(ch, gaps)
         ch["gaps"] = gaps
@@ -272,6 +273,25 @@ class ChainService:
         sig = history_signal(h, call)
         if sig:
             sigs.append(sig)
+
+    def _caller(self, ch: dict[str, Any], gaps: list[str]) -> None:
+        """Si la traza arranca en un servidor (el que llamó no está trazado), quién es según su IP."""
+        first = (ch.get("steps") or [{}])[0]
+        address = first.get("client_address")
+        if self._describe is None or first.get("kind") != "server" or not address:
+            return
+        try:
+            got = self._describe(address, ch["at"]) or {}
+            found = (got.get("entities") or [{}])[0] if "entities" in got else got
+        except Exception as exc:  # noqa: BLE001
+            gaps.append(f"quién es {address}: {type(exc).__name__}")
+            return
+        ch["caller_entity"] = {
+            "address": address,
+            "name": found.get("name"),
+            "kind": found.get("kind"),
+            "user_agent": first.get("user_agent"),
+        }
 
     def _entities(self, ch: dict[str, Any], gaps: list[str]) -> None:
         """Lo que se llamó y no es un servicio de la traza (una IP, un host): qué es y cómo estaba (10.0.41.55 →

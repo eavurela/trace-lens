@@ -74,3 +74,11 @@ def test_sin_http_compara_la_misma_operacion() -> None:
     q = history_query(mongo, error=False)
     assert 'name="create $cmd"' in q and "http" not in q.split("&& (span.server")[0]
     assert '&& name="' not in history_query({**CALL, "name": "GET"}, error=True), "con HTTP alcanza método y ruta"
+
+
+def test_falla_siempre_dice_algo_distinto_segun_el_codigo() -> None:
+    h = {"window_min": 30, "failed": 5, "ok": 0, "first_failure_min": 10}
+    assert "credencial" in history_signal(h, {**CALL, "status_code": 401})["text"]
+    assert "regla" in history_signal(h, {**CALL, "status_code": 422})["text"]
+    assert "verbo" in history_signal(h, {**CALL, "status_code": 405})["text"]
+    assert "configuración" in history_signal(h, {**CALL, "status_code": 502})["text"]

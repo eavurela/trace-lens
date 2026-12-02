@@ -86,6 +86,12 @@ GUIDE: list[tuple[str, Callable[[Chain], bool], str]] = [
         "caído, no el dato de este pedido; si a veces anda, es el dato o el momento.",
     ),
     (
+        "caller_entity",
+        _has("caller_entity"),
+        "caller_entity dice quién hizo el pedido de entrada cuando el que llamó no está trazado (por su IP: una "
+        "instancia, otro servicio), con su user agent. Nombralo: es el que hay que corregir si usa mal la ruta.",
+    ),
+    (
         "credencial",
         _auth_reject,
         "Un 401/403 puede ser esperable. Separá: credencial del usuario (token o sesión vencidos: esperable, no es "

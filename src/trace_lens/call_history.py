@@ -94,6 +94,22 @@ def call_history(search: SearchBody, call: dict[str, Any], at: float) -> dict[st
     }
 
 
+def _always_means(code: Any) -> str:
+    """Qué quiere decir "falla siempre" según el código: no es lo mismo un 401 que un 422 o un 500."""
+    code = code if isinstance(code, int) else 0
+    if code in (401, 403):
+        return "Falla siempre por credencial o permiso (la que manda el llamador o la que exige esa ruta), no el dato."
+    if code in (400, 409, 422):
+        return (
+            "Es una validación o regla del destino que rechaza siempre lo que se manda por esta ruta: o el "
+            "llamador arma mal el pedido, o intenta algo que la regla no permite (y debería evitarlo antes). "
+            "No es el destino caído."
+        )
+    if code in (404, 405):
+        return "Esa ruta o ese método no existe en el destino: el llamador usa una ruta o un verbo equivocado."
+    return "Falla siempre: configuración, ruta o destino caído, no el dato de este pedido."
+
+
 def history_signal(h: dict[str, Any] | None, call: dict[str, Any]) -> dict[str, str] | None:
     if not h or h["failed"] + h["ok"] == 0:
         return None
@@ -104,8 +120,8 @@ def history_signal(h: dict[str, Any] | None, call: dict[str, Any]) -> dict[str, 
         since = f" (la primera de la muestra, hace {h['first_failure_min']} min)" if h["first_failure_min"] else ""
         return {
             "kind": "historial",
-            "text": f"{what} {window}: falló las {h['failed']} veces que se vio y ninguna anduvo{since}. Falla "
-            "siempre: credencial, configuración, ruta o destino caído, no el dato de este pedido.",
+            "text": f"{what} {window}: falló las {h['failed']} veces que se vio y ninguna anduvo{since}. "
+            + _always_means(call.get("status_code")),
         }
     if h["ok"] > 0 and h["failed"] > 0:
         return {

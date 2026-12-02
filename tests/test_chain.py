@@ -517,3 +517,49 @@ def test_pista_de_validacion_openapi() -> None:
     msg = "request/body must NOT be valid, request/body must match exactly one schema in oneOf"
     hints = [h for pattern, h in KNOWN_ERRORS if pattern.search(msg)]
     assert len(hints) == 1 and "src/openapi" in hints[0] and "not:" in hints[0]
+
+
+def test_quien_llamo_cuando_no_esta_trazado() -> None:
+    body = {
+        "trace": {
+            "resourceSpans": [
+                resource(
+                    "ms-participation",
+                    [
+                        span(
+                            1,
+                            None,
+                            "GET",
+                            "SERVER",
+                            error=True,
+                            attrs={
+                                "http.response.status_code": 405,
+                                "url.path": "/api/participation/fetch-by-many",
+                                "network.peer.address": "::ffff:10.0.37.176",
+                                "client.address": "10.0.2.233",
+                                "user_agent.original": "node-fetch/1.0",
+                            },
+                        ),
+                    ],
+                )
+            ]
+        }
+    }
+    asked = []
+
+    def describe(address, at):
+        asked.append(address)
+        return {"name": "orq-sofia", "kind": "ec2"}
+
+    ch = ChainService(lambda t: body, lambda q, time=None: [], lambda *a: [], Store(":memory:"), None, describe).chain(
+        "ef" * 16
+    )
+    assert ch["steps"][0]["client_address"] == "10.0.2.233"
+    assert ch["caller_entity"] == {
+        "address": "10.0.2.233",
+        "name": "orq-sofia",
+        "kind": "ec2",
+        "user_agent": "node-fetch/1.0",
+    }
+    assert asked == ["10.0.2.233"]
+    assert "caller_entity" in {g["about"] for g in ch["guide"]}

@@ -208,6 +208,20 @@ def _status_code(a: dict[str, str]) -> int | None:
         return None
 
 
+def client_address(a: dict[str, str]) -> str:
+    """IP de quien hizo el pedido según el span de servidor (sin el prefijo IPv6 de IPv4)."""
+    raw = (
+        a.get("client.address")
+        or a.get("http.client_ip")
+        or a.get("network.peer.address")
+        or a.get("net.sock.peer.addr")
+        or a.get("net.peer.ip")
+        or ""
+    )
+    raw = raw.removeprefix("::ffff:")
+    return raw if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", raw) else ""
+
+
 def _target(a: dict[str, str]) -> str:
     """Ruta y query del pedido, con valores sensibles enmascarados."""
     full = a.get("url.full") or a.get("http.url") or ""
@@ -330,6 +344,12 @@ def step_of(s: Span, children: dict[str, list[Span]]) -> dict[str, Any]:
         target = _target(a)
         if target and target != "/":
             step["target"] = target
+        # Quién llamó (sirve cuando el llamador no está trazado: la raíz de la traza es este servidor).
+        client = client_address(a)
+        if client:
+            step["client_address"] = client
+        if a.get("user_agent.original") or a.get("http.user_agent"):
+            step["user_agent"] = scrub(a.get("user_agent.original") or a.get("http.user_agent", ""), 120)
     db_system = a.get("db.system.name") or a.get("db.system")
     if db_system:
         step["db"] = {
