@@ -344,6 +344,57 @@ def step_of(s: Span, children: dict[str, list[Span]]) -> dict[str, Any]:
     return step
 
 
+#: Cuántas llamadas de debajo del span donde nace el error se muestran (las primeras, en orden).
+MAX_ORIGIN_CALLS = 15
+
+
+def _descendants(span: Span, children: dict[str, list[Span]]) -> list[Span]:
+    out: list[Span] = []
+    stack = list(reversed(children.get(span.span_id, [])))
+    seen = {span.span_id}
+    while stack:
+        cur = stack.pop()
+        if cur.span_id in seen:
+            continue
+        seen.add(cur.span_id)
+        out.append(cur)
+        stack.extend(reversed(children.get(cur.span_id, [])))
+    return out
+
+
+def origin_calls(origin: Span, children: dict[str, list[Span]], skip: set[str]) -> list[dict[str, Any]]:
+    """Las llamadas que hizo el span donde nace el error, aunque hayan andado.
+
+    El camino del error se corta ahí, pero lo que ese servicio llamó (y qué le respondieron) es justo lo que dice
+    si el error vino de abajo o nació en él después de recibir las respuestas."""
+    out: list[dict[str, Any]] = []
+    for s in sorted(_descendants(origin, children), key=lambda x: x.start):
+        if s.kind != "client" or s.span_id in skip:
+            continue
+        st = step_of(s, children)
+        if not st.get("calls"):
+            continue
+        callee = next((c for c in children.get(s.span_id, []) if c.kind == "server"), None)
+        call: dict[str, Any] = {
+            "span_id": st["span_id"],
+            "caller": st["service"],
+            "callee": callee.service if callee is not None else st["calls"],
+            "host": st.get("host", ""),
+            "method": st.get("method", ""),
+            "target": st.get("target", ""),
+            "status_code": st.get("status_code"),
+            "duration_ms": st["duration_ms"],
+            "reached": st.get("reached", False),
+            "error": st["error"] or (st.get("status_code") or 0) >= 500,
+        }
+        if callee is not None:
+            call["callee_endpoint"] = callee.name
+        out.append(call)
+        if len(out) >= MAX_ORIGIN_CALLS:
+            break
+    return out
+
+
 def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]:
     by_id = {s.span_id: s for s in spans}
     target = pick_target(spans, span_id)
@@ -380,14 +431,16 @@ def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]
         for st in steps
         if st.get("calls")
     ]
+    below = origin_calls(by_id[origin["span_id"]], children, {s.span_id for s in kept})
     return {
         "found": True,
         "target_span": target.span_id,
         "origin_span": origin["span_id"],
         "at": target.start,
-        "services": list(dict.fromkeys(st["service"] for st in steps)),
+        "services": list(dict.fromkeys([st["service"] for st in steps] + [c["callee"] for c in below])),
         "steps": steps,
         "calls": calls,
+        "origin_calls": below,
         "spans": len(spans),
     }
 
@@ -476,6 +529,7 @@ def signals(chain: dict[str, Any]) -> list[dict[str, str]]:
                 f"{call['callee']} rechazó el pedido de {call['caller']} con {code}: lo que mandó {call['caller']} "
                 "no cumple lo que espera (datos, permisos o ruta).",
             )
+    _origin_call_signals(chain, add)
     for st in chain["steps"]:
         texts = [st.get("message", "")] + [e.get("message", "") for e in st.get("exceptions", [])]
         for pattern, hint in KNOWN_ERRORS:
@@ -489,3 +543,29 @@ def signals(chain: dict[str, Any]) -> list[dict[str, str]]:
                     "fallar todo el pedido (Promise.allSettled o manejar el error de cada una lo evita).",
                 )
     return out
+
+
+def _origin_call_signals(chain: dict[str, Any], add: Any) -> None:
+    """Qué dicen las llamadas de debajo de donde nace el error: si todas anduvieron, nace ahí."""
+    below = chain.get("origin_calls") or []
+    origin = next((st for st in chain["steps"] if st["span_id"] == chain["origin_span"]), None)
+    if not below or origin is None:
+        return
+    for c in below:
+        code = c.get("status_code") or 0
+        if 400 <= code < 500:
+            add(
+                "rechazo",
+                f"{c['callee']} rechazó el pedido de {c['caller']} con {code} ({c['method']} {c['target']}): "
+                f"lo que mandó {c['caller']} no cumple lo que espera.",
+            )
+    ok = [c for c in below if not c["error"] and (c.get("status_code") or 0) < 400]
+    code = origin.get("status_code") or 0
+    if origin["error"] and len(ok) == len(below) and code >= 500:
+        done = ", ".join(f"{c['callee']} {c['status_code'] or 'ok'}" for c in below)
+        callees = ", ".join(dict.fromkeys(c["callee"] for c in below))
+        add(
+            "falla_despues",
+            f"{origin['service']} devolvió {code}, pero todo lo que llamó respondió bien ({done}): el error nace en "
+            f"{origin['service']} después de recibir las respuestas (al procesarlas o armar la suya), no en {callees}.",
+        )

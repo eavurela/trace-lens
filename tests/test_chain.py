@@ -291,3 +291,101 @@ def test_endpoint_http():
     assert body == {"found": True, "trace_id": "ab" * 16, "span": "00000000000000aa", "code": False}
     assert client.get("/traces/no-hex/chain").status_code == 422
     assert TestClient(create_app(Store(":memory:"))).get(f"/traces/{'a' * 32}/chain").status_code == 503
+
+
+# El caso de back-owner: devuelve 502, pero todo lo que llamó (ms-auth, ms-participation) respondió 200. El
+# error nace en back-owner después de recibir las respuestas; la cadena tiene que mostrar esas llamadas y sus
+# servicios, aunque no tengan error.
+OWNER = {
+    "trace": {
+        "resourceSpans": [
+            resource(
+                "front-owner",
+                [
+                    span(
+                        1, None, "GET /api/:entity/:id", "SERVER", error=True, attrs={"http.response.status_code": 502}
+                    ),
+                    span(
+                        2,
+                        1,
+                        "GET",
+                        "CLIENT",
+                        error=True,
+                        attrs={
+                            "http.request.method": "GET",
+                            "http.response.status_code": 502,
+                            "url.full": "http://back-owner.prod.internal-utn.org/api/participation-teacher/totals",
+                        },
+                    ),
+                ],
+            ),
+            resource(
+                "back-owner",
+                [
+                    span(3, 2, "GET /api/:entity/:id", "SERVER", error=True, attrs={"http.response.status_code": 502}),
+                    span(4, 3, "request handler - /api/:entity/:id", "INTERNAL"),
+                    span(
+                        5,
+                        4,
+                        "POST",
+                        "CLIENT",
+                        attrs={
+                            "http.request.method": "POST",
+                            "http.response.status_code": 200,
+                            "url.full": "http://ms-auth.prod.internal-utn.org/public-api/user/token",
+                        },
+                        start=0.1,
+                    ),
+                    span(
+                        7,
+                        4,
+                        "GET",
+                        "CLIENT",
+                        attrs={
+                            "http.request.method": "GET",
+                            "http.response.status_code": 200,
+                            "url.full": "http://ms-participation.prod.internal-utn.org/api/participation-teacher/totals?x=1",
+                        },
+                        start=0.3,
+                    ),
+                ],
+            ),
+            resource(
+                "ms-auth",
+                [span(6, 5, "POST /public-api/user/token", "SERVER", attrs={"http.response.status_code": 200})],
+            ),
+            resource(
+                "ms-participation",
+                [
+                    span(
+                        8,
+                        7,
+                        "GET /api/participation-teacher/totals",
+                        "SERVER",
+                        attrs={"http.response.status_code": 200, "http.route": "/api/participation-teacher/totals"},
+                        start=0.31,
+                    )
+                ],
+            ),
+        ]
+    }
+}
+
+
+def test_si_el_error_nace_en_un_servidor_muestra_lo_que_llamo_aunque_haya_andado() -> None:
+    chain = build_chain(parse_spans(OWNER))
+    assert chain["origin_span"] == f"{3:016x}"
+    below = chain["origin_calls"]
+    assert [(c["callee"], c["status_code"], c["reached"]) for c in below] == [
+        ("ms-auth", 200, True),
+        ("ms-participation", 200, True),
+    ]
+    assert below[1]["callee_endpoint"] == "GET /api/participation-teacher/totals"
+    assert chain["services"] == ["front-owner", "back-owner", "ms-auth", "ms-participation"]
+    texts = " ".join(s["text"] for s in signals(chain))
+    assert "después de recibir" in texts and "ms-participation" in texts
+
+
+def test_sin_llamadas_debajo_no_agrega_nada() -> None:
+    chain = build_chain(parse_spans(BODY))
+    assert chain["origin_calls"] == []
