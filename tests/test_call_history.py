@@ -38,6 +38,7 @@ def test_filtra_por_la_ruta_con_ids_como_comodin() -> None:
     assert "/api/participation/[^/?]+" in q, q
     assert "x=1" not in q
     assert path_regex("/") == "" and path_regex("") == ""
+    assert path_regex("/api/190.31.219.18") == "/api/[^/?]+", "una IP en la ruta es un dato"
 
 
 def test_falla_siempre() -> None:

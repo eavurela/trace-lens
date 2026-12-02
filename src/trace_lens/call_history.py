@@ -22,6 +22,7 @@ AFTER_SECONDS = 120
 SAMPLE_TRACES = 60
 
 SearchBody = Callable[[str, float, float, int], dict[str, Any]]
+_DATA_SEGMENT = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$|@|•")
 
 
 def _q(value: str) -> str:
@@ -33,8 +34,9 @@ def path_regex(target: str) -> str:
     path = (target or "").split("?", 1)[0]
     if not path or path == "/":
         return ""
-    template = templatize(path)[0]
-    return re.escape(template).replace(re.escape("{id}"), "[^/?]+")
+    # IPs, mails y segmentos enmascarados también son datos del pedido, no parte de la ruta (ipapi: /api/<ip>).
+    segs = ["{id}" if _DATA_SEGMENT.search(seg) else seg for seg in templatize(path)[0].split("/")]
+    return re.escape("/".join(segs)).replace(re.escape("{id}"), "[^/?]+")
 
 
 def history_query(call: dict[str, Any], *, error: bool) -> str:
