@@ -28,6 +28,7 @@ from trace_lens.engine import Engine, run_examine
 from trace_lens.entity import TtlCache, describe_entity, instances_for
 from trace_lens.explain import NOT_A_CHANGE
 from trace_lens.fanout import find_fanout
+from trace_lens.faults import FaultStore
 from trace_lens.impact import deploy_impact
 from trace_lens.mongo_origin import OriginResolver
 from trace_lens.mongo_slow import MongoSlowService, parse_overrides
@@ -324,6 +325,7 @@ def main() -> None:
             _chainer(settings, runner, store),
             _code_get(settings),
             _trace_logs(settings),
+            FaultStore(os.path.join(os.path.dirname(settings.db_path) or ".", "faults.db")),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),

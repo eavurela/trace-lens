@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 import urllib.error
@@ -29,6 +30,7 @@ CLUSTER = r"^[\w-]{1,100}$"
 #: (dirección, desde, hasta, trazas de muestra) -> servicios que llaman a esa dirección.
 Caller = Callable[[str, float, float, int], dict[str, Any]]
 #: Servicio o repo de code-lens (`ms-auth`, `uis/attendace-orq`).
+log = logging.getLogger("trace_lens.api")
 CODE_NAME = r"^[\w.@/-]{1,120}$"
 SHA = r"^[0-9a-fA-F]{7,40}$"
 ADDRESS = r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$"
@@ -68,6 +70,24 @@ class MongoSpans(BaseModel):
     spans: list[MongoSpan] = Field(min_length=1, max_length=30)
 
 
+FAULT_KEY = r"^[0-9a-f]{16}$"
+
+
+class FaultStatus(BaseModel):
+    status: str = Field(pattern=r"^(abierta|esperable|ruido|resuelta)$")
+    by: str = Field(min_length=1, max_length=120)
+    note: str = Field(default="", max_length=500)
+
+
+class FaultAnalysis(BaseModel):
+    investigation_id: str = Field(pattern=r"^[\w-]{1,64}$")
+    trace_id: str = Field(pattern=r"^[0-9a-fA-F]{32}$")
+    model: str = Field(default="", max_length=120)
+    cost_usd: float = Field(default=0, ge=0, le=100)
+    answer: str = Field(min_length=1, max_length=60_000)
+    created_at: float = Field(gt=1_000_000_000)
+
+
 def create_app(
     store: Store,
     status: Callable[[], dict[str, Any]] | None = None,
@@ -85,6 +105,7 @@ def create_app(
     chainer: Any | None = None,
     code_get: Callable[[str, dict[str, Any]], Any] | None = None,
     logs: Any | None = None,
+    faults: Any | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -190,9 +211,55 @@ def create_app(
         if chainer is None:
             raise HTTPException(503, "cadena no configurada")
         try:
-            return chainer.chain(trace_id.lower(), span.lower() if span else None, code)
+            ch = chainer.chain(trace_id.lower(), span.lower() if span else None, code)
         except OSError as exc:
             raise HTTPException(502, f"Tempo no respondió: {type(exc).__name__}") from exc
+        if faults is not None and ch.get("signature"):
+            try:
+                faults.observe(ch)
+            except Exception:  # noqa: BLE001 - el registro no puede romper la cadena
+                log.exception("registro de fallas")
+        return ch
+
+    def _faults() -> Any:
+        if faults is None:
+            raise HTTPException(503, "registro de fallas no configurado")
+        return faults
+
+    @app.get("/faults")
+    def faults_list(
+        service: Annotated[str | None, Query(pattern=CODE_NAME)] = None,
+        status: Annotated[str | None, Query(pattern=r"^(abierta|esperable|ruido|resuelta)$")] = None,
+        limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    ) -> dict[str, Any]:
+        """Fallas registradas (una por firma), las más recientes primero, con su riesgo y estado."""
+        return {"faults": _faults().list(service=service, status=status, limit=limit)}
+
+    @app.get("/faults/{key}")
+    def fault_get(key: Annotated[str, Path(pattern=FAULT_KEY)]) -> dict[str, Any]:
+        """Una falla con sus investigaciones."""
+        found = _faults().get(key)
+        if found is None:
+            raise HTTPException(404, "falla no registrada")
+        return found
+
+    @app.patch("/faults/{key}")
+    def fault_status(key: Annotated[str, Path(pattern=FAULT_KEY)], body: FaultStatus) -> dict[str, Any]:
+        """Cambia el estado (lo hace una persona desde el panel)."""
+        try:
+            _faults().set_status(key, body.status, by=body.by, note=body.note)
+        except KeyError as exc:
+            raise HTTPException(404, "falla no registrada") from exc
+        return _faults().get(key)
+
+    @app.post("/faults/{key}/analysis")
+    def fault_analysis(key: Annotated[str, Path(pattern=FAULT_KEY)], body: FaultAnalysis) -> dict[str, Any]:
+        """Guarda una investigación de IA de esa falla (la manda el panel al terminar)."""
+        try:
+            _faults().add_analysis(key, **body.model_dump())
+        except KeyError as exc:
+            raise HTTPException(404, "falla no registrada") from exc
+        return {"ok": True}
 
     @app.get("/services/{service}/brief")
     def service_brief(
