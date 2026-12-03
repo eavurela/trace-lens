@@ -200,6 +200,31 @@ def host_service(host: str) -> str:
     return m.group("svc") if m else host
 
 
+def _client_host(a: dict[str, str]) -> str:
+    full = a.get("url.full") or a.get("http.url") or ""
+    return a.get("server.address") or a.get("net.peer.name") or urllib.parse.urlsplit(full).hostname or ""
+
+
+def learned_hosts(spans: list[Span], children: dict[str, list[Span]]) -> dict[str, str]:
+    """Host → servicio que lo atiende, según las llamadas de la traza que llegaron a un servicio instrumentado.
+
+    `ms-back-partners.prod…` lo atiende `back-partners`: el nombre del host no alcanza. Con esto, las llamadas
+    que no llegaron (un 401 antes del middleware) se nombran con el servicio, no con el host."""
+    out: dict[str, str] = {}
+    for s in spans:
+        if s.kind != "client":
+            continue
+        host = _client_host(s.attrs).lower()
+        callee = next((c for c in children.get(s.span_id, []) if c.kind == "server" and c.service != s.service), None)
+        if host and callee is not None and host not in out:
+            out[host] = callee.service
+    return out
+
+
+def callee_of(host: str, hosts: dict[str, str] | None = None) -> str:
+    return (hosts or {}).get((host or "").lower()) or host_service(host)
+
+
 def _status_code(a: dict[str, str]) -> int | None:
     raw = a.get("http.response.status_code") or a.get("http.status_code")
     try:
@@ -308,7 +333,7 @@ def _keep(s: Span, target: Span) -> bool:
     )
 
 
-def step_of(s: Span, children: dict[str, list[Span]]) -> dict[str, Any]:
+def step_of(s: Span, children: dict[str, list[Span]], hosts: dict[str, str] | None = None) -> dict[str, Any]:
     a = s.attrs
     step: dict[str, Any] = {
         "span_id": s.span_id,
@@ -335,7 +360,7 @@ def step_of(s: Span, children: dict[str, list[Span]]) -> dict[str, Any]:
             or urllib.parse.urlsplit(a.get("url.full", "")).hostname
             or ""
         )
-        step["calls"] = host_service(host)
+        step["calls"] = callee_of(host, hosts)
         step["host"] = host
         step["target"] = _target(a)
         callee_spans = [c for c in children.get(s.span_id, []) if c.kind == "server"]
@@ -382,7 +407,9 @@ def _descendants(span: Span, children: dict[str, list[Span]]) -> list[Span]:
     return out
 
 
-def origin_calls(origin: Span, children: dict[str, list[Span]], skip: set[str]) -> list[dict[str, Any]]:
+def origin_calls(
+    origin: Span, children: dict[str, list[Span]], skip: set[str], hosts: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
     """Las llamadas que hizo el span donde nace el error, aunque hayan andado.
 
     El camino del error se corta ahí, pero lo que ese servicio llamó (y qué le respondieron) es justo lo que dice
@@ -391,7 +418,7 @@ def origin_calls(origin: Span, children: dict[str, list[Span]], skip: set[str]) 
     for s in sorted(_descendants(origin, children), key=lambda x: x.start):
         if s.kind != "client" or s.span_id in skip:
             continue
-        st = step_of(s, children)
+        st = step_of(s, children, hosts)
         if not st.get("calls"):
             continue
         callee = next((c for c in children.get(s.span_id, []) if c.kind == "server"), None)
@@ -422,7 +449,7 @@ def origin_calls(origin: Span, children: dict[str, list[Span]], skip: set[str]) 
 MAX_ROUTES = 8
 
 
-def _route_key(s: Span) -> tuple[str, str, str] | None:
+def _route_key(s: Span, hosts: dict[str, str] | None = None) -> tuple[str, str, str] | None:
     """(destino, método, ruta con ids como {id}) de un span de cliente HTTP; None si no lo es."""
     a = s.attrs
     full = a.get("url.full") or a.get("http.url") or ""
@@ -431,11 +458,14 @@ def _route_key(s: Span) -> tuple[str, str, str] | None:
     if s.kind != "client" or not host or not method:
         return None
     path = urllib.parse.urlsplit(full).path if full else a.get("url.path") or a.get("http.target", "").split("?")[0]
-    return host_service(host), method, masked_path(templatize(path or "/")[0])
+    return callee_of(host, hosts), method, masked_path(templatize(path or "/")[0])
 
 
 def call_routes(
-    spans: list[Span], failing: list[dict[str, Any]], children: dict[str, list[Span]] | None = None
+    spans: list[Span],
+    failing: list[dict[str, Any]],
+    children: dict[str, list[Span]] | None = None,
+    hosts: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Para cada destino de una llamada que falló: todas las llamadas del mismo servicio a ese destino en la
     traza, por ruta y código. Separa "esa ruta falla siempre" de "falla el servicio o la credencial" y de
@@ -446,7 +476,7 @@ def call_routes(
         counts: dict[tuple[str, str], dict[str, int]] = {}
         served_by: dict[str, int] = {}
         for s in spans:
-            key = _route_key(s) if s.service == caller else None
+            key = _route_key(s, hosts) if s.service == caller else None
             if key is None or key[0] != callee:
                 continue
             for c in (children or {}).get(s.span_id, []):
@@ -485,7 +515,8 @@ def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]
             lo, hi = max(lo - 1, 0), min(hi + 1, len(kept) - 1)
             keep_ids |= {kept[lo].span_id, kept[hi].span_id}
         kept = [s for s in kept if s.span_id in keep_ids]
-    steps = [step_of(s, children) for s in kept]
+    hosts = learned_hosts(spans, children)
+    steps = [step_of(s, children, hosts) for s in kept]
     origin = next((st for st in reversed(steps) if st.get("exceptions")), None) or next(
         (st for st in reversed(steps) if st["error"]), steps[-1]
     )
@@ -505,9 +536,9 @@ def build_chain(spans: list[Span], span_id: str | None = None) -> dict[str, Any]
         for st in steps
         if st.get("calls")
     ]
-    below = origin_calls(by_id[origin["span_id"]], children, {s.span_id for s in kept})
+    below = origin_calls(by_id[origin["span_id"]], children, {s.span_id for s in kept}, hosts)
     routes = call_routes(
-        spans, [c for c in calls + below if c["error"] or (c.get("status_code") or 0) >= 400], children
+        spans, [c for c in calls + below if c["error"] or (c.get("status_code") or 0) >= 400], children, hosts
     )
     return {
         "found": True,
