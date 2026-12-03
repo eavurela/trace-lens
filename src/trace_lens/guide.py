@@ -119,6 +119,36 @@ GUIDE: list[tuple[str, Callable[[Chain], bool], str]] = [
         "el handler del servicio llamado y fijate qué devuelve con datos así (por ejemplo, sin resultados).",
     ),
     (
+        "esperable",
+        _signal("esperable"),
+        "Una señal esperable dice que la falla probablemente es el comportamiento normal (sesión del usuario "
+        "vencida, regla de negocio, falta construir o publicar algo), con el porqué. Verificala con lo que veas y, si "
+        "cierra, decilo primero: «no hay que arreglar nada en el código» es una respuesta válida y completa. Proponé "
+        "cambios solo si el código maneja mal el caso (lo convierte en 5xx, no le avisa al usuario, no vuelve a pedir "
+        "el login) y decí que es una mejora, no la causa. No inventes un bug para tener algo que proponer.",
+    ),
+    (
+        "pedido_mal_armado",
+        _signal("pedido_mal_armado"),
+        "Una señal pedido_mal_armado dice que el 4xx es por la forma del pedido (un campo que falta, un tipo "
+        "equivocado), no por una regla de negocio: el bug está en el que llama. Buscá dónde arma ese pedido.",
+    ),
+    (
+        "marcada",
+        _signal("marcada"),
+        "Una señal marcada es lo que ya decidió una persona sobre esta misma falla en el registro (esperable, ruido "
+        "o resuelta que volvió), con su motivo. Tomalo como punto de partida: si la marcaron esperable, confirmá "
+        "que sigue siendo lo mismo en vez de buscar un bug; si la marcaron resuelta y volvió, el arreglo no alcanzó "
+        "o es otra causa con la misma firma.",
+    ),
+    (
+        "veredicto",
+        lambda c: True,
+        "Abrí la respuesta con una línea de veredicto, antes de todo: «Veredicto: bug en <servicio>», «Veredicto: "
+        "esperable (<por qué>)», «Veredicto: infraestructura (<qué>)» o «Veredicto: no alcanza lo que hay para "
+        "saberlo (<qué falta>)». Un 4xx no es un bug por sí solo: primero decidí si es el sistema funcionando bien.",
+    ),
+    (
         "signals",
         lambda c: True,
         "Las señales (signals) ya resumen estos datos: si una señal y tu lectura de los números no coinciden, "

@@ -14,6 +14,8 @@ from typing import Annotated, Any, Literal
 from fastapi import Body, FastAPI, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
+from trace_lens.faults import marked_signal
+from trace_lens.guide import guide_for
 from trace_lens.store import Store
 
 NAME = r"^[\w .:/{}@*,=+-]{1,200}$"
@@ -106,6 +108,7 @@ def create_app(
     code_get: Callable[[str, dict[str, Any]], Any] | None = None,
     logs: Any | None = None,
     faults: Any | None = None,
+    archive: Any | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -217,6 +220,10 @@ def create_app(
         if faults is not None and ch.get("signature"):
             try:
                 faults.observe(ch)
+                marked = marked_signal(faults.status(ch["signature"]["key"]))
+                if marked:
+                    ch["signals"] = [*(ch.get("signals") or []), marked]
+                    ch["guide"] = guide_for(ch)
             except Exception:  # noqa: BLE001 - el registro no puede romper la cadena
                 log.exception("registro de fallas")
         return ch
@@ -225,6 +232,34 @@ def create_app(
         if faults is None:
             raise HTTPException(503, "registro de fallas no configurado")
         return faults
+
+    @app.get("/faults/archive")
+    def faults_archive() -> dict[str, Any]:
+        """Estado del archivo en S3: cuándo corrió, el último error y cuánto queda por subir."""
+        store = _faults()
+        return {
+            "enabled": archive is not None,
+            **(archive.state if archive is not None else {}),
+            "pending_analyses": len(store.pending_archive(limit=1000)),
+            "pending_faults": len(store.pending_faults(limit=1000)),
+        }
+
+    @app.post("/faults/archive/run")
+    def faults_archive_run() -> dict[str, Any]:
+        """Sube ya lo pendiente (sin esperar a la próxima vuelta)."""
+        if archive is None:
+            raise HTTPException(503, "archivo no configurado (FAULTS_BUCKET)")
+        return {**archive.run_once(), "last_error": archive.state.get("last_error")}
+
+    @app.post("/faults/restore")
+    def faults_restore() -> dict[str, Any]:
+        """Reconstruye el registro desde S3: carga las fallas e investigaciones que falten, sin pisar nada."""
+        if archive is None:
+            raise HTTPException(503, "archivo no configurado (FAULTS_BUCKET)")
+        try:
+            return archive.restore()
+        except Exception as exc:  # noqa: BLE001 - S3 o permisos
+            raise HTTPException(502, f"S3: {type(exc).__name__}: {str(exc)[:200]}") from exc
 
     @app.get("/faults")
     def faults_list(

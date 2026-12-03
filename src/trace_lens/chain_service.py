@@ -23,6 +23,7 @@ from typing import Any
 
 from trace_lens.call_history import SearchBody, call_history, history_signal
 from trace_lens.chain import build_chain, parse_spans, signals
+from trace_lens.expected import expected_signals
 from trace_lens.explain import Deploy
 from trace_lens.guide import guide_for
 from trace_lens.signature import signature_of
@@ -246,6 +247,8 @@ class ChainService:
                 )
         ch["signals"] = sigs
         self._history(ch, sigs)
+        # Con el historial a mano: ¿es una falla esperable (sesión vencida, regla de negocio, falta un recurso)?
+        sigs.extend(expected_signals(ch))
         self._entities(ch, gaps)
         self._caller(ch, gaps)
         if with_code and self._code is not None:

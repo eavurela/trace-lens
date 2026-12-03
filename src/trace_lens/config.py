@@ -30,6 +30,10 @@ class Settings:
     #: lazy-loki para los logs alrededor de una traza (Investigar con IA); tenant de los servicios.
     loki_url: str = ""
     loki_tenant: str = "utnba"
+    #: Archivo del registro de fallas en S3 (bucket de reportes de agentreviewer); vacío = sin archivo.
+    faults_bucket: str = ""
+    archive_seconds: int = 300
+    aws_region: str = "us-east-1"
     lazy_url: str = ""
     lazy_token: str = ""
     db_path: str = "/data/trace-lens.db"
@@ -78,6 +82,9 @@ def settings_from_env() -> Settings:
         code_lens_url=env("CODE_LENS_URL").rstrip("/"),
         loki_url=env("LOKI_URL").rstrip("/"),
         loki_tenant=env("LOKI_TENANT", "utnba"),
+        faults_bucket=env("FAULTS_BUCKET"),
+        archive_seconds=int(env("ARCHIVE_SECONDS", "300")),
+        aws_region=env("AWS_REGION", env("AWS_DEFAULT_REGION", "us-east-1")),
         lazy_url=env("LAZY_URL").rstrip("/"),
         lazy_token=env("LAZY_TOKEN"),
         db_path=env("TRACE_LENS_DB", "/data/trace-lens.db"),

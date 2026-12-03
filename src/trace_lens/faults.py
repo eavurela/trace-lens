@@ -5,7 +5,8 @@ una persona desde el panel: abierta, esperable, ruido, resuelta) y las investiga
 Una falla resuelta que vuelve a aparecer se reabre sola; una esperable o ruido, no.
 
 Es la base de la pantalla Fallas y, más adelante, del ticket de Jira: cada fila ya tiene el problema, el
-contexto, cuántas veces pasa y el riesgo de dejarla. Las investigaciones se archivan además en S3 (archived).
+contexto, cuántas veces pasa y el riesgo de dejarla. Todo se archiva además en S3 (archive.py): las
+investigaciones (archived) y la falla con su historia de estados (changed_at / archived_at).
 """
 
 from __future__ import annotations
@@ -50,7 +51,17 @@ CREATE TABLE IF NOT EXISTS fault_analyses (
     archived INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS fault_analyses_key ON fault_analyses(key);
+CREATE TABLE IF NOT EXISTS fault_status_log (
+    key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    by TEXT,
+    at REAL NOT NULL,
+    note TEXT,
+    PRIMARY KEY (key, at)
+);
 """
+#: Columnas sumadas después (bases ya creadas): cuándo cambió algo que vale archivar y cuándo se archivó.
+_ADDED = (("faults", "changed_at", "REAL"), ("faults", "archived_at", "REAL"))
 
 
 def risk_of(chain: dict[str, Any]) -> dict[str, Any]:
@@ -81,7 +92,33 @@ def risk_of(chain: dict[str, Any]) -> dict[str, Any]:
         score += 1
         reasons.append("toca pagos o datos (cobros, deudas, inscripciones, borrados)")
     level = "alta" if score >= 3 else "media" if score >= 2 else "baja"
+    expected = [s for s in chain.get("signals") or [] if s.get("kind") == "esperable"]
+    if expected:
+        # Lo normal no es riesgo: queda abajo de la lista aunque pase seguido.
+        level = "baja"
+        reasons.append(f"probablemente esperable ({', '.join(s.get('rule', '') for s in expected)})")
     return {"level": level, "score": score, "reasons": reasons}
+
+
+def marked_signal(status: dict[str, Any] | None) -> dict[str, str] | None:
+    """Lo que ya decidió una persona sobre esta falla, como señal para la IA (None si sigue abierta sin más)."""
+    if not status:
+        return None
+    by, note = status.get("status_by") or "alguien", status.get("status_note") or ""
+    when = time.strftime("%Y-%m-%d", time.localtime(status["status_at"])) if status.get("status_at") else "antes"
+    why = f": «{note[:300]}»" if note else " (sin motivo escrito)"
+    if status.get("status") in ("esperable", "ruido"):
+        return {
+            "kind": "marcada",
+            "text": f"En el registro de fallas, {by} marcó esta misma falla como {status['status']} el {when}{why}.",
+        }
+    if status.get("status") == "abierta" and note.startswith("volvió a aparecer"):
+        return {
+            "kind": "marcada",
+            "text": f"Esta falla se había marcado resuelta y volvió a aparecer ({note}): el arreglo no alcanzó o hay "
+            "otra causa con la misma firma.",
+        }
+    return None
 
 
 class FaultStore:
@@ -91,6 +128,10 @@ class FaultStore:
         self._lock = threading.Lock()
         with self._lock, self._conn:
             self._conn.executescript(SCHEMA)
+            for table, column, kind in _ADDED:
+                have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+                if column not in have:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
     def observe(self, chain: dict[str, Any]) -> None:
         """Suma la traza a su falla (una vez por traza); la crea si es nueva y reabre una resuelta."""
@@ -105,7 +146,7 @@ class FaultStore:
             if row is None:
                 self._conn.execute(
                     "INSERT INTO faults (key, text, parts, services, first_seen, last_seen, seen, sample_traces, risk,"
-                    " history) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+                    " history, changed_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
                     (
                         key,
                         sig.get("text", ""),
@@ -116,6 +157,7 @@ class FaultStore:
                         json.dumps([trace] if trace else []),
                         risk,
                         history,
+                        time.time(),
                     ),
                 )
                 return
@@ -123,25 +165,36 @@ class FaultStore:
             if trace and trace in samples:
                 return
             samples = ([trace] + samples)[:SAMPLE_TRACES] if trace else samples
-            status, note = row["status"], row["status_note"]
+            status, note, changed = row["status"], row["status_note"], row["changed_at"]
             if status == "resuelta" and at > (row["status_at"] or 0):
                 status, note = "abierta", f"volvió a aparecer después de marcarla resuelta ({row['status_by']})"
+                changed = time.time()
+                self._log_status(key, status, "trace-lens", changed, note)
             self._conn.execute(
                 "UPDATE faults SET last_seen = MAX(last_seen, ?), first_seen = MIN(first_seen, ?), seen = seen + 1,"
-                " sample_traces = ?, risk = ?, history = ?, status = ?, status_note = ? WHERE key = ?",
-                (at, at, json.dumps(samples), risk, history, status, note, key),
+                " sample_traces = ?, risk = ?, history = ?, status = ?, status_note = ?, changed_at = ? WHERE key = ?",
+                (at, at, json.dumps(samples), risk, history, status, note, changed, key),
             )
+
+    def _log_status(self, key: str, status: str, by: str, at: float, note: str) -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO fault_status_log (key, status, by, at, note) VALUES (?, ?, ?, ?, ?)",
+            (key, status, by, at, note),
+        )
 
     def set_status(self, key: str, status: str, *, by: str, note: str = "", at: float | None = None) -> None:
         if status not in STATUSES:
             raise ValueError(f"estado inválido: {status}")
+        when = at or time.time()
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "UPDATE faults SET status = ?, status_by = ?, status_at = ?, status_note = ? WHERE key = ?",
-                (status, by[:120], at or time.time(), note[:500], key),
+                "UPDATE faults SET status = ?, status_by = ?, status_at = ?, status_note = ?, changed_at = ?"
+                " WHERE key = ?",
+                (status, by[:120], when, note[:500], time.time(), key),
             )
             if cur.rowcount == 0:
                 raise KeyError(key)
+            self._log_status(key, status, by[:120], when, note[:500])
 
     def add_analysis(
         self,
@@ -153,15 +206,83 @@ class FaultStore:
         cost_usd: float,
         answer: str,
         created_at: float,
+        archived: bool = False,
     ) -> None:
         with self._lock, self._conn:
             if self._conn.execute("SELECT 1 FROM faults WHERE key = ?", (key,)).fetchone() is None:
                 raise KeyError(key)
             self._conn.execute(
                 "INSERT OR REPLACE INTO fault_analyses (investigation_id, key, trace_id, model, cost_usd, answer,"
-                " created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
-                (investigation_id, key, trace_id, model, cost_usd, answer, created_at),
+                " created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (investigation_id, key, trace_id, model, cost_usd, answer, created_at, int(archived)),
             )
+            if not archived:
+                self._conn.execute("UPDATE faults SET changed_at = ? WHERE key = ?", (time.time(), key))
+
+    def status(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT status, status_by, status_at, status_note FROM faults WHERE key = ?", (key,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def pending_faults(self, limit: int = 50) -> list[str]:
+        """Fallas con algo nuevo que archivar (creada, cambio de estado o investigación nueva)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key FROM faults WHERE changed_at IS NOT NULL"
+                " AND (archived_at IS NULL OR archived_at < changed_at) ORDER BY changed_at LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [r["key"] for r in rows]
+
+    def mark_fault_archived(self, key: str, at: float) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE faults SET archived_at = ? WHERE key = ?", (at, key))
+
+    def status_log(self, key: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT status, by, at, note FROM fault_status_log WHERE key = ? ORDER BY at", (key,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def count(self) -> int:
+        with self._lock:
+            return int(self._conn.execute("SELECT COUNT(*) FROM faults").fetchone()[0])
+
+    def restore(self, fault: dict[str, Any]) -> bool:
+        """Vuelve a cargar una falla archivada si no está. Sus investigaciones van aparte (add_analysis)."""
+        with self._lock, self._conn:
+            if self._conn.execute("SELECT 1 FROM faults WHERE key = ?", (fault["key"],)).fetchone():
+                return False
+            now = time.time()
+            self._conn.execute(
+                "INSERT INTO faults (key, text, parts, services, first_seen, last_seen, seen, sample_traces, risk,"
+                " history, status, status_by, status_at, status_note, changed_at, archived_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    fault["key"],
+                    fault.get("text", ""),
+                    json.dumps(fault.get("parts") or {}, ensure_ascii=False),
+                    json.dumps(fault.get("services") or []),
+                    fault.get("first_seen") or now,
+                    fault.get("last_seen") or now,
+                    int(fault.get("seen") or 1),
+                    json.dumps(fault.get("sample_traces") or []),
+                    json.dumps(fault.get("risk") or {}, ensure_ascii=False),
+                    json.dumps(fault.get("history") or {}, ensure_ascii=False),
+                    fault.get("status") if fault.get("status") in STATUSES else "abierta",
+                    fault.get("status_by"),
+                    fault.get("status_at"),
+                    fault.get("status_note"),
+                    now,
+                    now,
+                ),
+            )
+            for e in fault.get("status_log") or []:
+                self._log_status(fault["key"], e["status"], e.get("by") or "", e["at"], e.get("note") or "")
+        return True
 
     def mark_archived(self, investigation_id: str) -> None:
         with self._lock, self._conn:

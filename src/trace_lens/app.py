@@ -15,6 +15,7 @@ from trace_lens.accumulation import cluster_accumulation
 from trace_lens.anatomy_job import AnatomyJob
 from trace_lens.anatomy_store import AnatomyStore
 from trace_lens.api import create_app
+from trace_lens.archive import FaultArchive, S3Bucket
 from trace_lens.baseline import Baseline
 from trace_lens.brief import BriefService
 from trace_lens.callers import find_callers
@@ -305,6 +306,13 @@ def main() -> None:
     store = Store(settings.db_path)
     runner = Runner(store, settings)
     runner.start()
+    faults = FaultStore(os.path.join(os.path.dirname(settings.db_path) or ".", "faults.db"))
+    archive = None
+    if settings.faults_bucket:
+        archive = FaultArchive(faults, S3Bucket(settings.faults_bucket, settings.aws_region))
+        threading.Thread(target=archive.loop, args=(settings.archive_seconds,), name="archive", daemon=True).start()
+    else:
+        log.info("sin FAULTS_BUCKET: el registro de fallas no se archiva en S3")
     uvicorn.run(
         create_app(
             store,
@@ -325,7 +333,8 @@ def main() -> None:
             _chainer(settings, runner, store),
             _code_get(settings),
             _trace_logs(settings),
-            FaultStore(os.path.join(os.path.dirname(settings.db_path) or ".", "faults.db")),
+            faults,
+            archive,
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),
