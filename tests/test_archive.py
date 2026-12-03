@@ -131,9 +131,16 @@ def test_base_vieja_suma_columnas(tmp_path) -> None:
         " status_note TEXT);"
     )
     conn.close()
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "INSERT INTO faults VALUES ('0000000000000001', 't', '{}', '[]', 1.0, 2.0, 1, '[]', '{}', '{}', 'abierta',"
+        " NULL, NULL, NULL)"
+    )
+    conn.commit()
+    conn.close()
     store = FaultStore(path)
     store.observe(_chain())
-    assert store.pending_faults() == [KEY]
+    assert sorted(store.pending_faults()) == ["0000000000000001", KEY], "las viejas también se archivan"
 
 
 def test_api_del_archivo(tmp_path) -> None:

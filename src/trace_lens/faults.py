@@ -132,6 +132,8 @@ class FaultStore:
                 have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
                 if column not in have:
                     self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            # Fallas de antes del archivo (o de una versión que no las marcaba): que se archiven una vez.
+            self._conn.execute("UPDATE faults SET changed_at = last_seen WHERE changed_at IS NULL")
 
     def observe(self, chain: dict[str, Any]) -> None:
         """Suma la traza a su falla (una vez por traza); la crea si es nueva y reabre una resuelta."""
