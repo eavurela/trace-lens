@@ -599,6 +599,22 @@ def create_app(
         """Servicios del cluster en la última hora (stack-lens /ecs/clusters/{cluster}/overview)."""
         return _stack(f"/ecs/clusters/{cluster}/overview", {"hours": 1})
 
+    # Asistente de Lazy (front-infra): buscar una variable en todos los servicios (stack-lens muestra el valor
+    # solo si es una URL simple) y resolver un host a su balanceador y servicio.
+    @app.get("/assistant/env-search")
+    def assistant_env_search(
+        name: Annotated[str, Query(pattern=r"^[A-Za-z_][A-Za-z0-9_.]{0,63}$")],
+        contains: Annotated[str, Query(max_length=100)] = "",
+        env: Annotated[str, Query(pattern=r"^(prod|stage|dev)$")] = "prod",
+    ) -> Any:
+        """Una variable en todos los servicios, Lazy y bucket viejo (stack-lens /env-search)."""
+        return _stack("/env-search", {"name": name, "contains": contains, "env": env})
+
+    @app.get("/assistant/domain/{host}")
+    def assistant_domain(host: Annotated[str, Path(pattern=r"^[A-Za-z0-9.-]{1,253}$")]) -> Any:
+        """Qué hay detrás de un host: balanceador, target group e instancias (stack-lens /domain)."""
+        return _stack(f"/domain/{host}")
+
     @app.get("/mongo/source-for")
     def mongo_source_for(
         service: Annotated[str, Query(pattern=r"^[\w.-]{1,100}$")],

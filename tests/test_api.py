@@ -217,3 +217,23 @@ def test_mongo_origins_acepta_el_puerto_de_la_vpn():
     ok = client.get("/mongo/origins", params={"key": "10.0.11.95:48406|lp_db.lps|1795700000"})
     assert ok.status_code == 200 and ok.json()["origins"][0]["user"] == "ana"
     assert seen == [("10.0.11.95", 48406)]
+
+
+def test_lecturas_del_asistente_de_lazy_pasan_a_stack_lens() -> None:
+    """El asistente de Lazy (front-infra) busca variables y resuelve hosts por la URL de trace-lens."""
+    calls = []
+
+    def stack_get(path, params):
+        calls.append((path, params))
+        return {"ok": True}
+
+    client = TestClient(create_app(Store(":memory:"), stack_get=stack_get))
+    assert client.get("/assistant/env-search", params={"name": "API", "contains": "orq"}).json() == {"ok": True}
+    assert client.get("/assistant/domain/orq.prod.internal.example").status_code == 200
+    assert calls == [
+        ("/env-search", {"name": "API", "contains": "orq", "env": "prod"}),
+        ("/domain/orq.prod.internal.example", {}),
+    ]
+    assert client.get("/assistant/env-search", params={"name": "A B"}).status_code == 422
+    assert client.get("/assistant/env-search", params={"name": "API", "env": "qa"}).status_code == 422
+    assert client.get("/assistant/domain/a b").status_code == 422
