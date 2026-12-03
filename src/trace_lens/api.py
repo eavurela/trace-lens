@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from trace_lens.faults import marked_signal
 from trace_lens.guide import guide_for
 from trace_lens.store import Store
+from trace_lens.ticket import build_ticket
 
 NAME = r"^[\w .:/{}@*,=+-]{1,200}$"
 Service = Annotated[str | None, Query(pattern=NAME)]
@@ -79,6 +80,13 @@ class FaultStatus(BaseModel):
     status: str = Field(pattern=r"^(abierta|esperable|ruido|resuelta)$")
     by: str = Field(min_length=1, max_length=120)
     note: str = Field(default="", max_length=500)
+
+
+class FaultTicket(BaseModel):
+    key: str = Field(pattern=r"^[A-Z][A-Z0-9]{1,19}-\d{1,9}$")
+    url: str = Field(pattern=r"^https://[\w.-]+/browse/[A-Z][A-Z0-9]{1,19}-\d{1,9}$")
+    project: str = Field(pattern=r"^[A-Z][A-Z0-9]{1,19}$")
+    by: str = Field(min_length=1, max_length=120)
 
 
 class FaultAnalysis(BaseModel):
@@ -295,6 +303,28 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(404, "falla no registrada") from exc
         return {"ok": True}
+
+    @app.get("/faults/{key}/ticket")
+    def fault_ticket_preview(
+        key: Annotated[str, Path(pattern=FAULT_KEY)],
+        trace_link: Annotated[str, Query(max_length=300, pattern=r"^(https?://[^\s]*\{trace\}[^\s]*)?$")] = "",
+        by: Annotated[str, Query(max_length=120)] = "",
+    ) -> dict[str, Any]:
+        """El ticket de Jira de la falla, listo para revisar y crear (título, prioridad, etiquetas, descripción
+        en markdown con el bloque «Para tu agente»), y el ticket ya creado si lo hay."""
+        fault = _faults().get(key)
+        if fault is None:
+            raise HTTPException(404, "falla no registrada")
+        return {"existing": fault.get("ticket"), **build_ticket(fault, trace_link=trace_link, created_by=by)}
+
+    @app.put("/faults/{key}/ticket")
+    def fault_ticket_set(key: Annotated[str, Path(pattern=FAULT_KEY)], body: FaultTicket) -> dict[str, Any]:
+        """Guarda el ticket de Jira que se creó para la falla (uno por firma)."""
+        try:
+            _faults().set_ticket(key, {**body.model_dump(), "at": time.time()})
+        except KeyError as exc:
+            raise HTTPException(404, "falla no registrada") from exc
+        return _faults().get(key)
 
     @app.get("/services/{service}/brief")
     def service_brief(

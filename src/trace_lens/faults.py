@@ -61,7 +61,36 @@ CREATE TABLE IF NOT EXISTS fault_status_log (
 );
 """
 #: Columnas sumadas después (bases ya creadas): cuándo cambió algo que vale archivar y cuándo se archivó.
-_ADDED = (("faults", "changed_at", "REAL"), ("faults", "archived_at", "REAL"))
+_ADDED = (
+    ("faults", "changed_at", "REAL"),
+    ("faults", "archived_at", "REAL"),
+    # Lo que la falla necesita para un ticket: señales, deploys, repo y commit de cada servicio (context_of).
+    ("faults", "context", "TEXT"),
+    # El ticket de Jira que se creó para esta falla (uno por firma).
+    ("faults", "ticket", "TEXT"),
+)
+
+
+def context_of(chain: dict[str, Any]) -> dict[str, Any]:
+    """Lo de la cadena que un ticket necesita y que no está en la firma: chico, sin datos del pedido."""
+    code: dict[str, Any] = {}
+    for c in chain.get("code") or []:
+        r = c.get("result") or {}
+        commit = r.get("commit") or {}
+        if c.get("service") and r.get("repo") and c["service"] not in code:
+            code[c["service"]] = {"repo": r["repo"], "commit": commit.get("sha"), "commit_date": commit.get("date")}
+    deploys = {
+        svc: {k: d.get(k) for k in ("kind", "status", "minutes_before", "reason")}
+        for svc, d in (chain.get("deploys") or {}).items()
+        if isinstance(d, dict)
+    }
+    first = (chain.get("steps") or [{}])[0]
+    return {
+        "entry": {k: first.get(k) for k in ("service", "name", "status_code")},
+        "signals": [{"kind": s.get("kind"), "text": s.get("text")} for s in chain.get("signals") or []][:12],
+        "deploys": deploys,
+        "code": code,
+    }
 
 
 def risk_of(chain: dict[str, Any]) -> dict[str, Any]:
@@ -143,12 +172,13 @@ class FaultStore:
             return
         risk = json.dumps(risk_of(chain), ensure_ascii=False)
         history = json.dumps(chain.get("call_history") or {}, ensure_ascii=False)
+        context = json.dumps(context_of(chain), ensure_ascii=False)
         with self._lock, self._conn:
             row = self._conn.execute("SELECT * FROM faults WHERE key = ?", (key,)).fetchone()
             if row is None:
                 self._conn.execute(
                     "INSERT INTO faults (key, text, parts, services, first_seen, last_seen, seen, sample_traces, risk,"
-                    " history, changed_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+                    " history, changed_at, context) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
                     (
                         key,
                         sig.get("text", ""),
@@ -160,6 +190,7 @@ class FaultStore:
                         risk,
                         history,
                         time.time(),
+                        context,
                     ),
                 )
                 return
@@ -174,9 +205,20 @@ class FaultStore:
                 self._log_status(key, status, "trace-lens", changed, note)
             self._conn.execute(
                 "UPDATE faults SET last_seen = MAX(last_seen, ?), first_seen = MIN(first_seen, ?), seen = seen + 1,"
-                " sample_traces = ?, risk = ?, history = ?, status = ?, status_note = ?, changed_at = ? WHERE key = ?",
-                (at, at, json.dumps(samples), risk, history, status, note, changed, key),
+                " sample_traces = ?, risk = ?, history = ?, status = ?, status_note = ?, changed_at = ?, context = ?"
+                " WHERE key = ?",
+                (at, at, json.dumps(samples), risk, history, status, note, changed, context, key),
             )
+
+    def set_ticket(self, key: str, ticket: dict[str, Any]) -> None:
+        """Guarda el ticket de Jira creado para la falla (key, url, proyecto, quién y cuándo)."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE faults SET ticket = ?, changed_at = ? WHERE key = ?",
+                (json.dumps(ticket, ensure_ascii=False), time.time(), key),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(key)
 
     def _log_status(self, key: str, status: str, by: str, at: float, note: str) -> None:
         self._conn.execute(
@@ -261,8 +303,8 @@ class FaultStore:
             now = time.time()
             self._conn.execute(
                 "INSERT INTO faults (key, text, parts, services, first_seen, last_seen, seen, sample_traces, risk,"
-                " history, status, status_by, status_at, status_note, changed_at, archived_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " history, status, status_by, status_at, status_note, changed_at, archived_at, context, ticket)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     fault["key"],
                     fault.get("text", ""),
@@ -280,6 +322,8 @@ class FaultStore:
                     fault.get("status_note"),
                     now,
                     now,
+                    json.dumps(fault.get("context") or {}, ensure_ascii=False),
+                    json.dumps(fault["ticket"], ensure_ascii=False) if fault.get("ticket") else None,
                 ),
             )
             for e in fault.get("status_log") or []:
@@ -315,6 +359,8 @@ class FaultStore:
             "status_by": row["status_by"],
             "status_at": row["status_at"],
             "status_note": row["status_note"],
+            "context": json.loads(row["context"] or "{}"),
+            "ticket": json.loads(row["ticket"]) if row["ticket"] else None,
         }
 
     def get(self, key: str) -> dict[str, Any] | None:
