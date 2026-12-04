@@ -88,6 +88,27 @@ def test_ticket_completo(tmp_path) -> None:
     assert "Creado desde front-infra (trace-lens) por Ana" in d
 
 
+def test_caso_testigo_es_la_traza_que_investigo_la_ia(tmp_path) -> None:
+    store = _fault(tmp_path)
+    other = "b" * 32
+    store.observe({**_chain(), "trace_id": other, "at": 1_796_000_050.0})
+    d = build_ticket(store.get(KEY), trace_link="https://front.example/t?trace={trace}")["description"]
+    testigo = d.split("## Caso testigo", 1)[1].split("##", 1)[0]
+    assert f"https://front.example/t?trace={TRACE}" in testigo, "la que analizó la IA, no la última"
+    assert d.index("## Caso testigo") < d.index("## Qué pasa"), "va arriba: es lo primero que se revisa"
+    ejemplos = d.split("## Otras trazas de ejemplo", 1)[1].split("##", 1)[0]
+    assert TRACE not in ejemplos and other in ejemplos, "no se repite entre los ejemplos"
+    agente = d.split("## Para tu agente", 1)[1]
+    assert f"Caso testigo: https://front.example/t?trace={TRACE}" in agente
+
+
+def test_sin_analisis_el_testigo_es_la_traza_mas_reciente(tmp_path) -> None:
+    d = build_ticket(_fault(tmp_path, analysis=False).get(KEY), trace_link="https://f.example/?trace={trace}")["description"]
+    assert f"https://f.example/?trace={TRACE}" in d.split("## Caso testigo", 1)[1].split("##", 1)[0]
+    sin_link = build_ticket(_fault(tmp_path, analysis=False).get(KEY))["description"]
+    assert f"`{TRACE}`" in sin_link.split("## Caso testigo", 1)[1]
+
+
 def test_bloque_para_el_agente_pide_verificar(tmp_path) -> None:
     d = build_ticket(_fault(tmp_path).get(KEY))["description"]
     block = d.split("## Para tu agente", 1)[1]

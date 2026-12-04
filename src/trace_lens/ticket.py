@@ -17,6 +17,8 @@ from typing import Any
 
 PRIORITY = {"alta": "High", "media": "Medium", "baja": "Low"}
 LABELS = ["trace-lens", "falla-produccion"]
+#: Cuánto guarda Tempo las trazas (block_retention de PROD_INFRA modules/tempo): después el link no abre.
+RETENTION = "7 días"
 _VERDICT = re.compile(r"^\**\s*Veredicto\s*:?\**\s*:?\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 
 AGENT_PROMPT = """Sos el agente de código del repo {repos}. Abajo va el reporte de una falla de producción, armado
@@ -110,20 +112,39 @@ def build_ticket(fault: dict[str, Any], *, trace_link: str = "", created_by: str
     code = (fault.get("context") or {}).get("code") or {}
     traces = fault.get("sample_traces") or []
 
+    def url(t: str) -> str:
+        return trace_link.replace("{trace}", t) if trace_link else ""
+
     def link(t: str) -> str:
-        return f"[{t}]({trace_link.replace('{trace}', t)})" if trace_link else f"`{t}`"
+        return f"[{t}]({url(t)})" if trace_link else f"`{t}`"
+
+    # Caso testigo: la traza que investigó la IA (o la más reciente si no se investigó). La persona la abre
+    # en front-infra para revisar el detalle: cascada, logs, la cadena del error.
+    witness = (last or {}).get("trace_id") or (traces[0] if traces else "")  # la primera es la más reciente
+    examples = [t for t in traces if t != witness]
 
     human: list[str] = []
     verdict = _verdict(answer)
     if verdict:
         human += [f"**Veredicto de la IA (a verificar):** {verdict}", ""]
+    if witness:
+        why = "La traza que analizó la IA." if (last or {}).get("trace_id") else "La traza más reciente de esta falla."
+        human += [
+            "## Caso testigo",
+            f"- {link(witness)}",
+            f"  {why} Abrila en front-infra para ver el detalle (cascada, logs y la cadena del error);"
+            f" Tempo la guarda {RETENTION}.",
+            "",
+        ]
     human += ["## Qué pasa", fault.get("text") or "", ""]
     human += ["## Cuánto pasa", *_occurrence(fault), ""]
     human += [f"## Riesgo: {risk.get('level', '?')}", *[f"- {r}" for r in risk.get("reasons") or []], ""]
     human += ["## Contexto", *_context(fault), ""]
     if _signals(fault):
         human += ["## Señales de trace-lens", *_signals(fault), ""]
-    human += ["## Trazas de ejemplo", *[f"- {link(t)}" for t in traces], ""]
+    if examples:
+        title = "## Otras trazas de ejemplo" if witness else "## Trazas de ejemplo"
+        human += [title, *[f"- {link(t)}" for t in examples], ""]
     if last:
         human += [
             f"## Análisis de IA ({_when(last.get('created_at'))}, {last.get('model') or 'IA'}): hipótesis a verificar",
@@ -147,7 +168,8 @@ def build_ticket(fault: dict[str, Any], *, trace_link: str = "", created_by: str
         *_occurrence(fault),
         f"- Riesgo {risk.get('level', '?')}: {'; '.join(risk.get('reasons') or [])}",
         *_signals(fault),
-        f"- Trazas de ejemplo: {', '.join(traces)}",
+        *([f"- Caso testigo: {url(witness) or witness}"] if witness else []),
+        f"- Trazas de ejemplo: {', '.join(examples) or '(solo el caso testigo)'}",
         "",
         "## Análisis previo (hipótesis a verificar)",
         answer or "(no hay: investigá desde los datos)",
