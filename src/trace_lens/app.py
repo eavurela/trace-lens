@@ -317,7 +317,9 @@ def main() -> None:
         create_app(
             store,
             runner.status,
-            lambda svc, ep, kind, start, end, limit: run_examine(runner.tempo, svc, ep, kind, start, end, limit),
+            lambda svc, ep, kind, start, end, limit, route=None: run_examine(
+                runner.tempo, svc, ep, kind, start, end, limit, route
+            ),
             lambda svc, start, end: service_context(
                 runner.deploys, settings.stack_lens_url, svc, start, end, runner.ecs_names
             ),

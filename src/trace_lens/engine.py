@@ -173,10 +173,17 @@ def _series_query(f: Finding, window_seconds: int) -> str:
 
 
 def run_examine(
-    tempo: Tempo, service: str, endpoint: str, span_kind: str, start: float, end: float, limit: int
+    tempo: Tempo,
+    service: str,
+    endpoint: str,
+    span_kind: str,
+    start: float,
+    end: float,
+    limit: int,
+    route: str | None = None,
 ) -> dict[str, Any]:
     """Una muestra de llamadas que fallan y otra de las que andan, y en qué datos se diferencian."""
-    queries = examine_queries(service, endpoint, span_kind)
+    queries = examine_queries(service, endpoint, span_kind, route)
     calls = []
     for name in ("failing", "ok"):
         calls += calls_from_search(tempo.search_body(queries[name], start, end, limit), endpoint)

@@ -44,14 +44,17 @@ def test_insights_filter_by_service_and_reject_weird_names():
 def test_examine_validates_and_passes_the_window_to_the_examiner():
     calls = []
 
-    def examiner(svc, ep, kind, start, end, limit):
-        calls.append((svc, ep, kind, round(end - start), limit))
+    def examiner(svc, ep, kind, start, end, limit, route=None):
+        calls.append((svc, ep, kind, round(end - start), limit, route))
         return {"route": "/a/{id}", "focus": []}
 
     client = TestClient(create_app(Store(":memory:"), examiner=examiner))
     r = client.get("/examine", params={"service": "svc-a", "endpoint": "GET /a/{id}", "minutes": 30})
     assert r.status_code == 200 and r.json()["route"] == "/a/{id}"
-    assert calls == [("svc-a", "GET /a/{id}", "server", 1800, 100)]
+    assert calls == [("svc-a", "GET /a/{id}", "server", 1800, 100, None)]
+    r = client.get("/examine", params={"service": "svc-a", "endpoint": "PUT", "route": "/a/{id}/b"})
+    assert r.status_code == 200 and calls[-1][-1] == "/a/{id}/b"
+    assert client.get("/examine", params={"service": "s", "endpoint": "PUT", "route": '/a"b'}).status_code == 422
     assert (
         client.get("/examine", params={"service": "svc-a", "endpoint": "x", "kind": "internal"}).status_code
         == 422

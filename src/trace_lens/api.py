@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal
 from fastapi import Body, FastAPI, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
+from trace_lens.examine import ROUTE
 from trace_lens.faults import marked_signal
 from trace_lens.guide import guide_for
 from trace_lens.store import Store
@@ -21,8 +22,8 @@ from trace_lens.ticket import build_ticket
 
 NAME = r"^[\w .:/{}@*,=+-]{1,200}$"
 Service = Annotated[str | None, Query(pattern=NAME)]
-#: (servicio, endpoint, span_kind, desde, hasta, trazas por muestra) -> resumen de /examine.
-Examiner = Callable[[str, str, str, float, float, int], dict[str, Any]]
+#: (servicio, endpoint, span_kind, desde, hasta, trazas por muestra, ruta o None) -> resumen de /examine.
+Examiner = Callable[..., dict[str, Any]]
 #: (servicio, desde, hasta) -> deploys y CPU/memoria de ECS del servicio.
 Contexter = Callable[[str, float, float], dict[str, Any]]
 #: (servicio, momento del deploy o None para el último, minutos por ventana) -> antes y después.
@@ -395,13 +396,17 @@ def create_app(
         kind: Literal["server", "client"] = "server",
         minutes: Annotated[int, Query(ge=5, le=7 * 24 * 60)] = 60,
         limit: Annotated[int, Query(ge=10, le=300)] = 100,
+        route: Annotated[str | None, Query(pattern=ROUTE, max_length=300)] = None,
     ) -> dict[str, Any]:
-        """Con qué datos reales se llama al endpoint y cuáles se concentran en las fallas."""
+        """Con qué datos reales se llama al endpoint y cuáles se concentran en las fallas.
+
+        ``route`` (`/x/{id}`): solo las llamadas a esa ruta, para un grupo de la vista resumida.
+        """
         if examiner is None:
             raise HTTPException(503, "Tempo no está configurado")
         end = time.time()
         try:
-            return examiner(service, endpoint, kind, end - minutes * 60, end, limit)
+            return examiner(service, endpoint, kind, end - minutes * 60, end, limit, route=route)
         except OSError as exc:
             raise HTTPException(502, f"Tempo no respondió: {type(exc).__name__}") from exc
 

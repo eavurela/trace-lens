@@ -284,9 +284,30 @@ def _label(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def examine_queries(service: str, endpoint: str, span_kind: str) -> dict[str, str]:
-    """TraceQL de la muestra que falla y de la que anda, con los atributos que hacen falta."""
+#: Ruta agrupada de la vista resumida de front-infra: `/x/{id}/items` (`{id}` es cualquier segmento).
+ROUTE = r"^/[\w\-.~:@%+,/]*(?:\{id\}[\w\-.~:@%+,/]*)*$"
+_ROUTE_RE = re.compile(ROUTE)
+#: Donde puede estar la URL del pedido: completa (cliente) o solo el camino (servidor).
+_URL_ATTRS = ("span.url.full", "span.http.url", "span.http.target", "span.url.path")
+
+
+def route_condition(route: str) -> str:
+    """Condición TraceQL: la URL del span es esa ruta (con cualquier id y query). Igual que en front-infra."""
+    if len(route) > 300 or not _ROUTE_RE.match(route):
+        raise ValueError("ruta inválida")
+    body = "[^/?#]+".join(re.sub(r"([.+])", r"\\\\\1", part) for part in route.split("{id}"))
+    regex = f".*{body}([?#].*)?"
+    return "(" + " || ".join(f'{a}=~"{regex}"' for a in _URL_ATTRS) + ")"
+
+
+def examine_queries(service: str, endpoint: str, span_kind: str, route: str | None = None) -> dict[str, str]:
+    """TraceQL de la muestra que falla y de la que anda, con los atributos que hacen falta.
+
+    Con ``route`` compara solo las llamadas a esa ruta (un grupo de la vista resumida de front-infra).
+    """
     base = f'resource.service.name="{_label(service)}" && name="{_label(endpoint)}" && kind={span_kind}'
+    if route:
+        base += f" && {route_condition(route)}"
     select = ", ".join(f"span.{a}" for a in (*URL_ATTRIBUTES, *ATTRIBUTE_PARAMS))
     return {
         "failing": f"{{{base} && (status=error || span.http.status_code>=400)}} | select(status, {select})",

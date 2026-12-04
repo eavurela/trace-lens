@@ -134,6 +134,24 @@ def test_examine_queries_split_failing_and_working_samples():
     assert "span.http.target" in q["ok"]
 
 
+def test_examine_queries_can_keep_only_one_route():
+    q = examine_queries("svc", "PUT", "server", route="/api/x.y/{id}/items")
+    re_ = '".*/api/x\\\\.y/[^/?#]+/items([?#].*)?"'
+    for name in ("failing", "ok"):
+        assert f"span.http.target=~{re_}" in q[name]
+        assert f"span.url.full=~{re_}" in q[name]
+
+
+def test_route_condition_rejects_anything_that_is_not_a_route():
+    import pytest
+
+    from trace_lens.examine import route_condition
+
+    for bad in ('/a"b', "a/b", "/a/{x}", "/a b"):
+        with pytest.raises(ValueError):
+            route_condition(bad)
+
+
 def test_calls_from_search_reads_tempo_select_attributes():
     body = {
         "traces": [
