@@ -62,11 +62,11 @@ class TempoClient:
         )
         return [t["traceID"].lower().rjust(32, "0") for t in body.get("traces") or []]
 
-    def search_body(self, query: str, start: float, end: float, limit: int) -> dict[str, Any]:
-        """La respuesta entera de la búsqueda (con los atributos de ``select``), hasta 5 spans por traza."""
+    def search_body(self, query: str, start: float, end: float, limit: int, spss: int = 5) -> dict[str, Any]:
+        """La respuesta entera de la búsqueda (con los atributos de ``select``), hasta ``spss`` spans por traza."""
         return get_json(
             f"{self._base}/api/search",
-            {"q": query, "start": int(start), "end": int(end), "limit": limit, "spss": 5},
+            {"q": query, "start": int(start), "end": int(end), "limit": limit, "spss": spss},
             self._headers,
         )
 

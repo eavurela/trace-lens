@@ -31,6 +31,7 @@ from trace_lens.explain import NOT_A_CHANGE
 from trace_lens.fanout import find_fanout
 from trace_lens.faults import FaultStore
 from trace_lens.impact import deploy_impact
+from trace_lens.legacy import LegacyJob, LegacyStore
 from trace_lens.mongo_origin import OriginResolver
 from trace_lens.mongo_slow import MongoSlowService, parse_overrides
 from trace_lens.store import Store
@@ -46,7 +47,14 @@ def background_jobs(settings: Settings) -> list[str]:
     consultas (otra copia hace el trabajo y no se carga dos veces a Prometheus y Tempo)."""
     if settings.poll_seconds <= 0:
         return []
-    return ["detector", "anatomy"] if settings.anatomy_seconds > 0 else ["detector"]
+    jobs = ["detector", "anatomy"] if settings.anatomy_seconds > 0 else ["detector"]
+    if legacy_hosts(settings) and settings.legacy_seconds > 0:
+        jobs.append("legacy")
+    return jobs
+
+
+def legacy_hosts(settings: Settings) -> list[str]:
+    return [h.strip() for h in settings.legacy_hosts.split(",") if h.strip()]
 
 
 class Runner:
@@ -65,6 +73,8 @@ class Runner:
         self.anatomy_store = AnatomyStore(settings.db_path)
         self._anatomy = AnatomyJob(self.anatomy_store, self.tempo, settings.anatomy_sample)
         self._anatomy_state: dict[str, Any] = {"last_run": None, "last_error": None, "last_stats": None}
+        self.legacy_store = LegacyStore(settings.db_path)
+        self._legacy_state: dict[str, Any] = {"last_run": None, "last_error": None, "last_stats": None}
         self.brief = BriefService(
             store,
             self.anatomy_store,
@@ -82,6 +92,7 @@ class Runner:
         return {
             "detector": dict(self._state),
             "anatomy": dict(self._anatomy_state),
+            "legacy": dict(self._legacy_state),
             "sources": {
                 "lazy": bool(self._s.lazy_url and self._s.lazy_token),
                 "stack_lens": bool(self._s.stack_lens_url),
@@ -111,6 +122,22 @@ class Runner:
             log.info("detector apagado (POLL_SECONDS=0): solo se sirven consultas")
         if "anatomy" in jobs:
             threading.Thread(target=self._anatomy_loop, name="anatomy", daemon=True).start()
+        if "legacy" in jobs:
+            threading.Thread(target=self._legacy_loop, name="legacy", daemon=True).start()
+
+    def _legacy_loop(self) -> None:
+        job = LegacyJob(self.legacy_store, self.tempo, legacy_hosts(self._s))
+        while True:
+            try:
+                stats = job.run(self._s.legacy_seconds)
+                self.legacy_store.prune(time.time() - self._s.legacy_retention_days * DAY)
+                self._legacy_state.update(last_stats=stats, last_error=None)
+            except Exception as exc:  # noqa: BLE001 - el loop no muere; el error queda en /health
+                log.exception("falló la muestra de tráfico a la EC2 vieja")
+                self._legacy_state["last_error"] = f"{type(exc).__name__}: {exc}"
+            finally:
+                self._legacy_state["last_run"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            time.sleep(self._s.legacy_seconds)
 
     def _anatomy_loop(self) -> None:
         # Espera la primera lectura de Prometheus del detector: de ahí salen los endpoints.
@@ -337,6 +364,7 @@ def main() -> None:
             _trace_logs(settings),
             faults,
             archive,
+            runner.legacy_store,
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),

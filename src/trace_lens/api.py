@@ -118,6 +118,7 @@ def create_app(
     logs: Any | None = None,
     faults: Any | None = None,
     archive: Any | None = None,
+    legacy: Any | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -450,6 +451,15 @@ def create_app(
             return accumulator(cluster, hours)
         except OSError as exc:
             raise HTTPException(502, f"Prometheus no respondió: {type(exc).__name__}") from exc
+
+    @app.get("/legacy/traffic")
+    def legacy_traffic(hours: Annotated[int, Query(ge=1, le=14 * 24)] = 24) -> dict[str, Any]:
+        """Llamadas a la EC2 vieja de microservicios (MS_DOMAIN) por puerto y servicio en las últimas
+        ``hours``, ya calculadas (una muestra de Tempo cada LEGACY_SECONDS). Para saber qué sigue usando
+        cada microservicio que vive ahí y cuándo dejó de usarse."""
+        if legacy is None:
+            raise HTTPException(503, "la muestra de la EC2 vieja no está configurada (LEGACY_HOSTS)")
+        return {"hours": hours, **legacy.traffic(time.time() - hours * 3600)}
 
     @app.get("/callers")
     def callers(

@@ -56,6 +56,11 @@ class Settings:
     anatomy_endpoints: int = 20
     anatomy_sample: int = 8
     anatomy_retention_days: int = 7
+    #: EC2 vieja de microservicios (MS_DOMAIN): hosts cuyo tráfico se mide por puerto para la migración a
+    #: Lazy, cada cuánto (0 = apagado) y cuántos días se guarda.
+    legacy_hosts: str = ""
+    legacy_seconds: int = 300
+    legacy_retention_days: int = 14
     thresholds: Thresholds = Thresholds()
     #: Qué hallazgo es importante (arriba en el front) y cuál menor (ver importance.py).
     importance: Rules = Rules()
@@ -94,4 +99,6 @@ def settings_from_env() -> Settings:
         anatomy_seconds=int(env("ANATOMY_SECONDS", "900")),
         anatomy_endpoints=int(env("ANATOMY_ENDPOINTS", "20")),
         anatomy_sample=int(env("ANATOMY_SAMPLE", "8")),
+        legacy_hosts=env("LEGACY_HOSTS"),
+        legacy_seconds=int(env("LEGACY_SECONDS", "300")),
     )
