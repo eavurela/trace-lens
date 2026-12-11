@@ -34,7 +34,9 @@ from trace_lens.impact import deploy_impact
 from trace_lens.legacy import LegacyJob, LegacyStore
 from trace_lens.mongo_origin import OriginResolver
 from trace_lens.mongo_slow import MongoSlowService, parse_overrides
+from trace_lens.red import RedService
 from trace_lens.store import Store
+from trace_lens.tempo_guard import TempoGuard
 from trace_lens.trace_logs import TraceLogs, loki_query_range
 
 log = logging.getLogger("trace_lens")
@@ -61,13 +63,18 @@ class Runner:
     def __init__(self, store: Store, settings: Settings) -> None:
         self._store = store
         self._s = settings
-        self.tempo = TempoClient(settings.tempo_url, settings.tempo_host_header)
+        self.tempo = TempoClient(
+            settings.tempo_url,
+            settings.tempo_host_header,
+            TempoGuard(settings.tempo_max_concurrent, settings.tempo_wait_seconds),
+            settings.tempo_search_timeout_seconds,
+            settings.tempo_trace_timeout_seconds,
+        )
         self.ecs_names = EcsNames(lambda: _ecs_service_names(settings.stack_lens_url))
         self.deploys = Deploys(settings.lazy_url, settings.lazy_token, settings.stack_lens_url, ecs_name=self.ecs_names)
         self.prom = PromClient(settings.prometheus_url)
-        self._engine = Engine(
-            store, self.prom, self.tempo, self.deploys, settings, baseline=Baseline(settings.db_path, self.prom.query)
-        )
+        self.baseline = Baseline(settings.db_path, self.prom.query)
+        self._engine = Engine(store, self.prom, self.tempo, self.deploys, settings, baseline=self.baseline)
         self._state: dict[str, Any] = {"last_run": None, "last_error": None, "last_stats": None}
         self._last_prune = 0.0
         self.anatomy_store = AnatomyStore(settings.db_path)
@@ -93,6 +100,7 @@ class Runner:
             "detector": dict(self._state),
             "anatomy": dict(self._anatomy_state),
             "legacy": dict(self._legacy_state),
+            "tempo": self.tempo.guard.stats(),
             "sources": {
                 "lazy": bool(self._s.lazy_url and self._s.lazy_token),
                 "stack_lens": bool(self._s.stack_lens_url),
@@ -365,6 +373,7 @@ def main() -> None:
             faults,
             archive,
             runner.legacy_store,
+            RedService(runner.stats, runner.baseline, settings.window_seconds),
         ),
         host=os.getenv("TRACE_LENS_HOST", "0.0.0.0"),
         port=int(os.getenv("TRACE_LENS_PORT", "7500")),

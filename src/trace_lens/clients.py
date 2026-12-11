@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from trace_lens.explain import Deploy
+from trace_lens.tempo_guard import TempoGuard
 
 log = logging.getLogger("trace_lens.clients")
 USER_AGENT = "trace-lens/0.1"
@@ -50,28 +51,42 @@ class PromClient:
 
 
 class TempoClient:
-    def __init__(self, base_url: str, host_header: str = "") -> None:
+    """Toda consulta a Tempo pasa por la guarda: concurrencia máxima, topes de búsqueda y timeouts."""
+
+    def __init__(
+        self,
+        base_url: str,
+        host_header: str = "",
+        guard: TempoGuard | None = None,
+        search_timeout_s: float = 30,
+        trace_timeout_s: float = 20,
+    ) -> None:
         self._base = base_url
         self._headers = {"Host": host_header} if host_header else {}
+        self.guard = guard or TempoGuard()
+        self._search_timeout = search_timeout_s
+        self._trace_timeout = trace_timeout_s
 
     def search(self, query: str, start: float, end: float, limit: int) -> list[str]:
-        body = get_json(
-            f"{self._base}/api/search",
-            {"q": query, "start": int(start), "end": int(end), "limit": limit},
-            self._headers,
-        )
+        body = self.search_body(query, start, end, limit, spss=1)
         return [t["traceID"].lower().rjust(32, "0") for t in body.get("traces") or []]
 
     def search_body(self, query: str, start: float, end: float, limit: int, spss: int = 5) -> dict[str, Any]:
         """La respuesta entera de la búsqueda (con los atributos de ``select``), hasta ``spss`` spans por traza."""
-        return get_json(
-            f"{self._base}/api/search",
-            {"q": query, "start": int(start), "end": int(end), "limit": limit, "spss": spss},
-            self._headers,
-        )
+        start, end, limit, spss = self.guard.clamp_search(start, end, limit, spss)
+        with self.guard.slot():
+            return get_json(
+                f"{self._base}/api/search",
+                {"q": query, "start": int(start), "end": int(end), "limit": limit, "spss": spss},
+                self._headers,
+                timeout=self._search_timeout,
+            )
 
     def trace(self, trace_id: str) -> dict[str, Any]:
-        return get_json(f"{self._base}/api/v2/traces/{trace_id}", headers=self._headers)
+        with self.guard.slot():
+            return get_json(
+                f"{self._base}/api/v2/traces/{trace_id}", headers=self._headers, timeout=self._trace_timeout
+            )
 
 
 def _ts(raw: Any) -> float | None:

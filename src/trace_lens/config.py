@@ -61,6 +61,11 @@ class Settings:
     legacy_hosts: str = ""
     legacy_seconds: int = 300
     legacy_retention_days: int = 14
+    #: Guardas de Tempo (tempo_guard.py): consultas a la vez, cuánto se espera un lugar y timeouts.
+    tempo_max_concurrent: int = 4
+    tempo_wait_seconds: float = 20
+    tempo_search_timeout_seconds: float = 30
+    tempo_trace_timeout_seconds: float = 20
     thresholds: Thresholds = Thresholds()
     #: Qué hallazgo es importante (arriba en el front) y cuál menor (ver importance.py).
     importance: Rules = Rules()
@@ -101,4 +106,8 @@ def settings_from_env() -> Settings:
         anatomy_sample=int(env("ANATOMY_SAMPLE", "8")),
         legacy_hosts=env("LEGACY_HOSTS"),
         legacy_seconds=int(env("LEGACY_SECONDS", "300")),
+        tempo_max_concurrent=int(env("TEMPO_MAX_CONCURRENT", "4")),
+        tempo_wait_seconds=float(env("TEMPO_WAIT_SECONDS", "20")),
+        tempo_search_timeout_seconds=float(env("TEMPO_SEARCH_TIMEOUT_SECONDS", "30")),
+        tempo_trace_timeout_seconds=float(env("TEMPO_TRACE_TIMEOUT_SECONDS", "20")),
     )

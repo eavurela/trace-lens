@@ -42,7 +42,10 @@ Escucha en `127.0.0.1:7500`.
 | `GET /insights?state=active\|resolved\|all&service=&hours=24&importance=importante\|menor\|all` | Hallazgos, los importantes primero, y `counts` por servicio |
 | `GET /traces/{trace_id}/chain?span=&code=true` | La cadena de una falla, base de "Investigar con IA" (ver abajo) |
 | `GET /examine?service=&endpoint=&kind=server\|client&minutes=60&limit=100` | Con qué valores reales se llamó al endpoint y en cuáles se concentran las fallas |
-| `GET /health` | Cantidades y estado del detector (última corrida, último error, fuentes de deploys) |
+| `GET /red/services` | Tráfico, error y p95 de cada servicio en la última ventana del detector, contra lo habitual y ayer (no consulta nada) |
+| `GET /red/endpoints?service=&kind=server\|client&sort=traffic\|errors\|slow&limit=20` | Lo mismo por endpoint o dependencia |
+| `GET /compare?service=&hours=1..6&kind=` | Últimas horas completas contra las mismas de ayer, de la base horaria guardada |
+| `GET /health` | Cantidades y estado del detector (última corrida, último error, fuentes de deploys, consultas a Tempo en curso y rechazadas) |
 
 `/examine` busca en Tempo hasta `limit` trazas que fallan (error o código ≥ 400) y otras tantas que
 andan, solo con los atributos que hacen falta (`select`). Separa cada dato: los `{param}` de la ruta
@@ -87,6 +90,9 @@ Los deploys de Lazy son opcionales: `LAZY_URL` y `LAZY_TOKEN` en `~/monitoring_a
 | `STACK_LENS_URL` | — |
 | `LAZY_URL`, `LAZY_TOKEN` | — |
 | `POLL_SECONDS` | `120` |
+| `TEMPO_MAX_CONCURRENT` | `4` (consultas a Tempo a la vez; si no hay lugar en `TEMPO_WAIT_SECONDS`, 502) |
+| `TEMPO_WAIT_SECONDS` | `20` |
+| `TEMPO_SEARCH_TIMEOUT_SECONDS`, `TEMPO_TRACE_TIMEOUT_SECONDS` | `30`, `20` |
 | `WINDOW_SECONDS` | `600` |
 
 ## Tests

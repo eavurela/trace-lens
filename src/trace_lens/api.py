@@ -119,6 +119,7 @@ def create_app(
     faults: Any | None = None,
     archive: Any | None = None,
     legacy: Any | None = None,
+    red: Any | None = None,
 ) -> FastAPI:
     app = FastAPI(title="trace-lens", version="0.1.0")
 
@@ -372,6 +373,40 @@ def create_app(
             return briefer.dependencies(service, hours)
         except OSError as exc:
             raise HTTPException(502, f"Prometheus no respondió: {type(exc).__name__}") from exc
+
+    def _red() -> Any:
+        if red is None:
+            raise HTTPException(503, "RED no configurado")
+        if not red.ready():
+            raise HTTPException(503, "el detector todavía no corrió (o está apagado en esta copia: POLL_SECONDS=0)")
+        return red
+
+    @app.get("/red/services")
+    def red_services() -> dict[str, Any]:
+        """Tráfico, error y p95 de cada servicio en la última ventana, contra lo habitual y ayer. Sin consultas."""
+        return _red().services()
+
+    @app.get("/red/endpoints")
+    def red_endpoints(
+        service: Annotated[str, Query(pattern=NAME)],
+        kind: Literal["server", "client"] = "server",
+        sort: Literal["traffic", "errors", "slow"] = "traffic",
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    ) -> dict[str, Any]:
+        """Endpoints (server) o dependencias (client) de un servicio con su RED, por tráfico, errores o lentitud."""
+        return _red().endpoints(service, kind, sort, limit)
+
+    @app.get("/compare")
+    def compare(
+        service: Annotated[str, Query(pattern=NAME)],
+        hours: Annotated[int, Query(ge=1, le=6)] = 1,
+        kind: Literal["server", "client"] = "server",
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    ) -> dict[str, Any]:
+        """Las últimas horas completas contra las mismas de ayer, por endpoint (de la base horaria guardada)."""
+        if red is None:
+            raise HTTPException(503, "RED no configurado")
+        return red.compare(service, hours, kind, limit)
 
     @app.get("/health")
     def health() -> dict[str, Any]:

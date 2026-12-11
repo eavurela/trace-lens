@@ -27,6 +27,8 @@ log = logging.getLogger("trace_lens.baseline")
 HOUR = 3600
 #: Horas que entran en la base (lo que antes era `[24h]` en la consulta).
 BASE_HOURS = 24
+#: Horas de ayer que también se guardan, para comparar las últimas horas contra ayer a la misma hora.
+COMPARE_HOURS = 6
 #: Horas guardadas: un poco más que la base, por si el reloj se corre.
 KEEP_HOURS = 48
 BY = "service, span_name, span_kind"
@@ -124,6 +126,30 @@ class Baseline:
         top = int((now - window_seconds) // HOUR * HOUR)
         return [top - i * HOUR for i in range(BASE_HOURS)]
 
+    @staticmethod
+    def top_hour(now: float, window_seconds: int) -> int:
+        """Fin de la última hora completa antes de la ventana actual."""
+        return int((now - window_seconds) // HOUR * HOUR)
+
+    def _wanted(self, now: float, window_seconds: int) -> list[int]:
+        """La base y además las horas de ayer que se comparan (``COMPARE_HOURS``), de la más nueva hacia atrás."""
+        top = self.top_hour(now, window_seconds)
+        return [top - i * HOUR for i in range(BASE_HOURS + COMPARE_HOURS)]
+
+    def done_among(self, ends: list[int]) -> set[int]:
+        return self._done() & set(ends)
+
+    def rows(self, service: str, span_kind: str, ends: list[int]) -> list[sqlite3.Row]:
+        """Las horas guardadas de un servicio y tipo de span, solo esas horas."""
+        if not ends:
+            return []
+        marks = ",".join("?" * len(ends))
+        with self._lock:
+            return self._conn.execute(
+                f"SELECT * FROM base_hours WHERE service = ? AND span_kind = ? AND hour_end IN ({marks})",  # noqa: S608
+                (service, span_kind, *ends),
+            ).fetchall()
+
     def _done(self) -> set[int]:
         with self._lock:
             return {r[0] for r in self._conn.execute("SELECT hour_end FROM base_hours_done")}
@@ -131,7 +157,7 @@ class Baseline:
     def refresh(self, now: float, window_seconds: int) -> int:
         """Calcula hasta `per_run` horas que falten. Si una falla, sigue la próxima corrida."""
         done = self._done()
-        missing = [end for end in self._ends(now, window_seconds) if end not in done][: self._per_run]
+        missing = [end for end in self._wanted(now, window_seconds) if end not in done][: self._per_run]
         computed = 0
         for end in missing:
             try:
