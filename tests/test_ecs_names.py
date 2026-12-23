@@ -27,6 +27,16 @@ def test_el_servicio_de_la_traza_se_encuentra_en_ecs_con_el_prefijo_del_ambiente
     assert pick_ecs_service("back-nodeapi", PROD, env="stage") == "stage-back-nodeapi"
 
 
+def test_si_lazy_conoce_el_servicio_manda_su_id_y_no_se_adivina():
+    lazy = {"front-juliav2": "front-juliajs", "front-julia": "front-julia"}
+    names = EcsNames(lambda: PROD, lazy_id=lazy.get)
+    assert names("front-juliav2") == "prod-front-juliajs"
+    # La julia vieja no está en ECS: no se queda con las métricas de la nueva.
+    assert names("front-julia") == "front-julia"
+    # Lo que Lazy no conoce sigue como antes.
+    assert names("ms-academic-mcp") == "prod-ms_academic-mcp"
+
+
 def test_varios_que_empiezan_igual_no_se_adivina():
     assert pick_ecs_service("front", ["prod-front-a", "prod-front-b"]) is None
 

@@ -70,7 +70,8 @@ class Runner:
             settings.tempo_search_timeout_seconds,
             settings.tempo_trace_timeout_seconds,
         )
-        self.ecs_names = EcsNames(lambda: _ecs_service_names(settings.stack_lens_url))
+        self.lazy_ids = _lazy_ids(settings.stack_lens_url)
+        self.ecs_names = EcsNames(lambda: _ecs_service_names(settings.stack_lens_url), lazy_id=self.lazy_ids)
         self.deploys = Deploys(settings.lazy_url, settings.lazy_token, settings.stack_lens_url, ecs_name=self.ecs_names)
         self.prom = PromClient(settings.prometheus_url)
         self.baseline = Baseline(settings.db_path, self.prom.query)
@@ -300,27 +301,33 @@ def _code_get(settings: Settings) -> Callable[[str, dict[str, Any]], Any] | None
     return get
 
 
-def _trace_logs(settings: Settings) -> TraceLogs | None:
-    """Logs alrededor de una traza. El job de Loki es el id del servicio en Lazy: para uno renombrado en las
-    trazas (front-juliav2 = front-juliajs) lo dice stack-lens `/lazy/repos` (guardado 10 min)."""
-    if not settings.loki_url:
-        return None
-    cache: dict[str, Any] = {"at": 0.0, "map": {}}
+def _lazy_ids(stack_lens_url: str) -> Callable[[str], str | None]:
+    """Nombre en las trazas → id del servicio en Lazy (front-juliav2 = front-juliajs), de stack-lens
+    `/lazy/repos` guardado 10 min. None si Lazy no lo conoce."""
+    cache: dict[str, Any] = {"at": None, "map": {}}
     lock = threading.Lock()
 
-    def job_of(service: str) -> str | None:
-        if not settings.stack_lens_url:
+    def lazy_id(service: str) -> str | None:
+        if not stack_lens_url:
             return None
         with lock:
-            if time.monotonic() - cache["at"] > 600:
+            if cache["at"] is None or time.monotonic() - cache["at"] > 600:
                 try:
-                    services = get_json(f"{settings.stack_lens_url}/lazy/repos", timeout=30).get("services") or {}
+                    services = get_json(f"{stack_lens_url}/lazy/repos", timeout=30).get("services") or {}
                     cache["map"] = {k: v.get("service_id") for k, v in services.items() if isinstance(v, dict)}
                 except (OSError, ValueError, AttributeError):
                     pass  # stack-lens caído: queda lo último (o el nombre tal cual)
                 cache["at"] = time.monotonic()
             return cache["map"].get(service)
 
+    return lazy_id
+
+
+def _trace_logs(settings: Settings, job_of: Callable[[str], str | None]) -> TraceLogs | None:
+    """Logs alrededor de una traza. El job de Loki es el id del servicio en Lazy: para uno renombrado en las
+    trazas (front-juliav2 = front-juliajs) lo dice stack-lens `/lazy/repos` (guardado 10 min)."""
+    if not settings.loki_url:
+        return None
     return TraceLogs(loki_query_range(get_json, settings.loki_url, settings.loki_tenant), job_of)
 
 
@@ -369,7 +376,7 @@ def main() -> None:
             _stack_get(settings),
             _chainer(settings, runner, store),
             _code_get(settings),
-            _trace_logs(settings),
+            _trace_logs(settings, runner.lazy_ids),
             faults,
             archive,
             runner.legacy_store,
